@@ -8,3 +8,6 @@
 build/
 *.dmg
 *.zip
+
+# Icon generation intermediate
+AppIcon.iconset/
