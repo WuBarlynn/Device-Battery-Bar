@@ -102,13 +102,15 @@ enum LogitechBatteryService {
                 wpid = String(wm.output.1).lowercased()
             }
 
-            // Name: strip optional "slot N <symbol> " prefix, then up to " (".
-            var name = s
-            if let sm = s.firstMatch(of: #/^slot\s+\d+\s+\S+\s+/#) {
-                name = String(s[sm.range.upperBound...])
+            // Name: "… slot N <symbol> <Name> (kind, wpid=…)". The slot marker is
+            // preceded by status circles (●/○), so don't anchor at the line start.
+            var name: String
+            if let nm = s.firstMatch(of: #/slot\s+\d+\s+\S+\s+(.+?)\s*\(/#) {
+                name = String(nm.output.1).trimmingCharacters(in: .whitespaces)
+            } else {
+                name = s.components(separatedBy: " (").first ?? "Logitech"
+                name = name.trimmingCharacters(in: .whitespaces)
             }
-            name = name.components(separatedBy: " (").first ?? "Logitech"
-            name = name.trimmingCharacters(in: .whitespaces)
 
             // Status: text after "battery=NN%".
             var status: String?
