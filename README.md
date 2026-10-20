@@ -1,0 +1,97 @@
+# Device Battery Bar
+
+A native macOS menu-bar app that shows the battery level of two wireless devices at a glance:
+
+- **Inner ring** — Logitech mouse (via [OpenLogi](https://github.com/AprilNEA/OpenLogi) / Logi Bolt)
+- **Outer ring** — NuPhy Node75 LP keyboard (via Bluetooth Battery Service)
+
+No Logi Options+ required. This is a from-scratch Swift reimplementation of an earlier Python prototype.
+
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
+![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
+![Version](https://img.shields.io/badge/version-1.1.0-blue)
+
+## Features
+
+- Overlapping **gap rings** in the menu bar: inner = mouse, outer = keyboard.
+  - Blue = normal · Green = charging / full · Red = ≤ 20% · Gray = unknown (empty ring + `?`)
+  - Each ring fills clockwise from 12 o'clock, with a gray track underneath the gap.
+- Click the icon for a popover with per-device name, battery percentage, and connection type
+  (e.g. `OpenLogi / Logi Bolt`, `蓝牙`, `2.4G（仅在线）`, `有线`, `无设备`).
+- Local low-battery (≤ 20%) and full (100%) notifications — debounced and toggleable.
+- **Bark** and **Gotify** push notifications for low/full battery events, with per-event toggles.
+- Launch at login (`SMAppService`), a Settings window, and version display.
+
+## Requirements
+
+- macOS 14+
+- Xcode 16+ / Swift 5.9+ (or a recent Swift toolchain)
+
+## Data sources (all read-only)
+
+| Device | Source |
+|--------|--------|
+| Logitech mouse | OpenLogi CLI — `openlogi api devices` when available, otherwise `openlogi list`. Never opens a second HID++ session against the Bolt receiver. |
+| NuPhy Bluetooth | CoreBluetooth Battery Service `0x180F`, characteristic `0x2A19`. |
+| NuPhy 2.4G / wired | Read-only IOKit USB enumeration. 2.4G reports "online / unknown" only — the app never writes vendor HID commands. |
+
+## Build & install
+
+```bash
+cd DeviceBatteryBar
+chmod +x Scripts/build_app.sh
+./Scripts/build_app.sh                 # produces build/"Device Battery Bar".app
+cp -R "build/Device Battery Bar.app" /Applications/
+open "/Applications/Device Battery Bar.app"
+```
+
+Or open `Package.swift` in Xcode and run (debug only — launch-at-login needs an installed `.app`).
+
+On first launch, grant **Bluetooth** and **Notification** permissions when prompted.
+
+## Push notifications (Bark / Gotify)
+
+Open Settings and configure:
+
+- **Bark**: enable, server URL (default `https://api.day.app`), device key, optional icon URL.
+- **Gotify**: enable, server URL, app token, priority (1–10).
+- Toggle "low battery" / "full battery" pushes independently, then use **Send test** to verify.
+
+## Building a release
+
+```bash
+./Scripts/build_app.sh
+hdiutil create -volname "Device Battery Bar" \
+  -srcfolder "build/Device Battery Bar.app" \
+  -ov -format UDZO DeviceBatteryBar-1.1.0.dmg
+```
+
+The release build is ad-hoc signed and **not notarized**. On first open, right-click the app and choose
+**Open** (or remove the quarantine attribute) to bypass Gatekeeper.
+
+## Project structure
+
+```
+DeviceBatteryBar/
+├── Package.swift                       # Swift Package Manager, macOS 14+
+├── Sources/DeviceBatteryBar/
+│   ├── App/
+│   │   ├── DeviceBatteryBarApp.swift   # @main · MenuBarExtra + Settings
+│   │   ├── MenuBarIcon.swift           # gap-ring status icon
+│   │   ├── PopoverContentView.swift    # click-through detail panel
+│   │   └── SettingsView.swift          # launch-at-login / notifications / push
+│   ├── Services/
+│   │   ├── LogitechBatteryService.swift
+│   │   ├── NuPhyBatteryService.swift
+│   │   ├── BatteryMonitor.swift
+│   │   ├── NotificationService.swift   # local notifications
+│   │   └── PushNotificationService.swift  # Bark + Gotify
+│   └── Models/
+│       └── DeviceBatteryState.swift
+├── Resources/Info.plist
+└── Scripts/build_app.sh
+```
+
+## License
+
+See [LICENSE](LICENSE) (to be added).

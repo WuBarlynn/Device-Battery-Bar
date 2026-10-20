@@ -1,0 +1,10 @@
+# macOS
+.DS_Store
+
+# SwiftPM build artifacts
+.build/
+
+# Local build output (compiled .app / release images)
+build/
+*.dmg
+*.zip
