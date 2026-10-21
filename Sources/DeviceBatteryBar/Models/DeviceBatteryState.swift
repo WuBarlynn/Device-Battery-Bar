@@ -8,9 +8,10 @@ enum DeviceKind: String {
 
 /// Ring color classification for a device's menu-bar circle.
 enum RingColor {
-    case blue     // normal
+    case blue     // normal (>= 50%)
     case green    // charging / full
-    case red      // low (<= 20%)
+    case yellow   // low (< 50%)
+    case red      // critical (<= 20%)
     case gray     // unknown / absent
 }
 
@@ -33,8 +34,10 @@ struct DeviceState: Equatable {
     var ringColor: RingColor {
         guard isPresent else { return .gray }
         guard let percent else { return .gray }
+        // Precedence: critical (red) > charging/full (green) > low (yellow) > normal (blue).
         if percent <= 20 { return .red }
         if isCharging || percent == 100 { return .green }
+        if percent < 50 { return .yellow }
         return .blue
     }
 

@@ -119,6 +119,7 @@ struct DeviceRow: View {
         switch state.ringColor {
         case .blue: return .blue
         case .green: return .green
+        case .yellow: return .yellow
         case .red: return .red
         case .gray: return .gray
         }
