@@ -48,12 +48,14 @@ final class NotificationService {
             }
         }
 
-        // Full: only after a charging → 100% transition. Logitech reports charging
-        // state; NuPhy (BAS) does not, so fall back to "reached 100 from below".
+        // Full: only after a genuine charging → 100% transition. Both paths require
+        // the previous reading to be below 100 (this ignores transient "charging"
+        // blips emitted when a device reconnects). Logitech additionally requires
+        // that it was charging; NuPhy (BAS) reports no charging info.
         let reached100 = newPercent == 100
-        let wasCharging = old.isCharging
         let reachedFromBelow = old.percent != nil && old.percent! < 100
-        let shouldNotifyFull = reached100 && (kind == .mouse ? wasCharging : reachedFromBelow)
+        let wasCharging = old.isCharging
+        let shouldNotifyFull = reached100 && reachedFromBelow && (kind == .keyboard || wasCharging)
 
         if shouldNotifyFull, debounce(&lastFullAt[kind], interval: debounceInterval) {
             if notificationsEnabled {
