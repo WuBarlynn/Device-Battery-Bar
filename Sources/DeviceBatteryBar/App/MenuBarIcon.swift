@@ -51,7 +51,10 @@ extension NSImage {
             arc.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360, clockwise: false)
         } else {
             // Start at 12 o'clock, sweep clockwise; the gap ends up at the top-left.
-            arc.lineCapStyle = .round
+            // Butt caps keep the gap a clean, visible notch. Round caps extend half
+            // the stroke width past each end, which visually closes small gaps near
+            // 100% (e.g. 95% would look like a full ring).
+            arc.lineCapStyle = .butt
             arc.appendArc(withCenter: center,
                           radius: radius,
                           startAngle: 90.0,
