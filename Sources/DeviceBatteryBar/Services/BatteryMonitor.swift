@@ -11,11 +11,18 @@ final class BatteryMonitor: ObservableObject {
 
     private let nuphy = NuPhyBatteryService()
     private let notifier: NotificationService
-    private let interval: TimeInterval
     private var refreshTask: Task<Void, Never>?
 
-    init(interval: TimeInterval = 60) {
-        self.interval = interval
+    private static let normalInterval: TimeInterval = 60
+    private static let powerSavingInterval: TimeInterval = 5 * 60
+
+    /// Polling interval: 60s normally, 5 min in power-saving mode.
+    private var pollingInterval: TimeInterval {
+        UserDefaults.standard.bool(forKey: "lowFrequencyPolling")
+            ? Self.powerSavingInterval : Self.normalInterval
+    }
+
+    init() {
         self.snapshot = BatterySnapshot(
             mouse: .absent(kind: .mouse, name: "罗技鼠标"),
             keyboard: .absent(kind: .keyboard, name: "NuPhy Node75 LP")
@@ -26,10 +33,11 @@ final class BatteryMonitor: ObservableObject {
 
     func start() {
         guard refreshTask == nil else { return }
-        let interval = self.interval
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
+                // Re-read the interval each cycle so the setting takes effect.
+                let interval = self?.pollingInterval ?? 60
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             }
         }
