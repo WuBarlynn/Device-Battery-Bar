@@ -17,6 +17,14 @@ struct LogitechDevice {
 enum LogitechBatteryService {
     static let openlogiPath = "/Applications/OpenLogi.app/Contents/MacOS/openlogi"
 
+    /// OpenLogi reports "charging" vs "discharging" in the status text. A naive
+    /// `contains("charging")` would also match "discharging", so exclude it first.
+    static func isCharging(from status: String?) -> Bool {
+        guard let lower = status?.lowercased() else { return false }
+        if lower.contains("discharging") { return false }
+        return lower.contains("charging")
+    }
+
     /// Recommended order: `api devices` (JSON, if available) → parse `list`.
     static func read() -> DeviceState {
         if let device = readAPIDevices() {
@@ -73,7 +81,7 @@ enum LogitechBatteryService {
                 kind: .mouse,
                 name: name,
                 percent: pct,
-                isCharging: status?.lowercased().contains("charging") ?? false,
+                isCharging: isCharging(from: status),
                 isPresent: true,
                 connectionLabel: "OpenLogi / Logi Bolt",
                 statusText: status,
@@ -135,7 +143,7 @@ enum LogitechBatteryService {
                 wpid: wpid,
                 percent: percent,
                 status: status,
-                isCharging: status?.lowercased().contains("charging") ?? false
+                isCharging: isCharging(from: status)
             ))
         }
         return devices
