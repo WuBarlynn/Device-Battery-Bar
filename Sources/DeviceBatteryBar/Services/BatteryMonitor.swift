@@ -14,9 +14,9 @@ final class BatteryMonitor: ObservableObject {
     private var refreshTask: Task<Void, Never>?
 
     private static let normalInterval: TimeInterval = 60
-    private static let powerSavingInterval: TimeInterval = 5 * 60
+    private static let powerSavingInterval: TimeInterval = 10 * 60
 
-    /// Polling interval: 60s normally, 5 min in power-saving mode.
+    /// Polling interval: 60s normally, 10 min in power-saving mode.
     private var pollingInterval: TimeInterval {
         UserDefaults.standard.bool(forKey: "lowFrequencyPolling")
             ? Self.powerSavingInterval : Self.normalInterval

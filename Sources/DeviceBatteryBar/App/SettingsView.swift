@@ -30,11 +30,11 @@ struct SettingsView: View {
                         setLaunchAtLogin(newValue)
                     }
                 Toggle("本地通知（低电 / 充满）", isOn: $notificationsEnabled)
-                Toggle("省电模式（低频轮询，每 5 分钟）", isOn: $lowFrequencyPolling)
+                Toggle("省电模式（低频轮询，每 10 分钟）", isOn: $lowFrequencyPolling)
             } header: {
                 Text("通用")
             } footer: {
-                Text("开启后电量刷新间隔从 60 秒放宽到 5 分钟，减少对设备/蓝牙的查询频率。")
+                Text("开启后电量刷新间隔从 60 秒放宽到 10 分钟，减少对设备/蓝牙的查询频率。")
             }
 
             Section {
