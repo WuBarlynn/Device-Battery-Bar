@@ -48,14 +48,18 @@ final class NotificationService {
             }
         }
 
-        // Full: reaching 100 from below.
-        if newPercent == 100 && (old.percent ?? 0) < 100 {
-            if debounce(&lastFullAt[kind], interval: debounceInterval) {
-                if notificationsEnabled {
-                    post(title: "\(new.name) 已充满", body: "电量 100%")
-                }
-                pushService.sendFullBattery(name: new.name)
+        // Full: only after a charging → 100% transition. Logitech reports charging
+        // state; NuPhy (BAS) does not, so fall back to "reached 100 from below".
+        let reached100 = newPercent == 100
+        let wasCharging = old.isCharging
+        let reachedFromBelow = old.percent != nil && old.percent! < 100
+        let shouldNotifyFull = reached100 && (kind == .mouse ? wasCharging : reachedFromBelow)
+
+        if shouldNotifyFull, debounce(&lastFullAt[kind], interval: debounceInterval) {
+            if notificationsEnabled {
+                post(title: "\(new.name) 已充满", body: "电量 100%")
             }
+            pushService.sendFullBattery(name: new.name)
         }
     }
 
