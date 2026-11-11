@@ -55,6 +55,44 @@ struct DeviceState: Equatable {
     }
 }
 
+/// Two-stage low-battery gate for one device.
+///
+/// Why two stages: a single "≤20%" crossing lets one flaky reading fire an alert,
+/// and a keyboard hovering at 18–20% re-fires every debounce window. Here the
+/// level has to drop below `armThreshold` first (arm), then reach `fireThreshold`
+/// or lower (fire); after firing nothing more happens until the level recovers to
+/// `armThreshold` or above — normally while charging.
+struct LowBatteryGate {
+    let armThreshold: Int
+    let fireThreshold: Int
+
+    private(set) var armed = false
+    private(set) var notified = false
+
+    /// Feed one reading. Returns true at most once per arm→fire cycle.
+    mutating func update(percent: Int, previousPercent: Int?) -> Bool {
+        if percent >= armThreshold {
+            armed = false
+            notified = false
+        } else if percent < armThreshold {
+            armed = true
+        }
+
+        guard !notified, percent <= fireThreshold else { return false }
+
+        // Either we watched it sit below the arm threshold, or it fell straight
+        // through the fire line between two polls (30% → 18% never shows the
+        // 20–30 window). A cold start with no previous reading counts as well:
+        // the device really is that low, and the debounce keeps it to one alert.
+        let crossedFireLine = previousPercent == nil || previousPercent! > fireThreshold
+        guard armed || crossedFireLine else { return false }
+
+        notified = true
+        armed = false
+        return true
+    }
+}
+
 /// Combined snapshot of both devices.
 struct BatterySnapshot: Equatable {
     var mouse: DeviceState

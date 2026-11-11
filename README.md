@@ -9,7 +9,7 @@ No Logi Options+ required. This is a from-scratch Swift reimplementation of an e
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
-![Version](https://img.shields.io/badge/version-1.1.0-blue)
+![Version](https://img.shields.io/badge/version-1.3.2-blue)
 
 ## Features
 
@@ -18,7 +18,10 @@ No Logi Options+ required. This is a from-scratch Swift reimplementation of an e
   - Each ring fills clockwise from 12 o'clock, with a gray track underneath the gap.
 - Click the icon for a popover with per-device name, battery percentage, and connection type
   (e.g. `OpenLogi / Logi Bolt`, `蓝牙`, `2.4G（仅在线）`, `有线`, `无设备`).
-- Local low-battery (≤ 20%) and full (100%) notifications — debounced and toggleable.
+- Local low-battery and full (100%) notifications — debounced and toggleable.
+  Keyboard uses a two-stage rule: it must first drop below **30%** (armed), and only then
+  notify at **≤ 20%**; it re-arms only after recovering to 30%+, so a keyboard hovering at
+  18–20% does not buzz on every poll. The mouse keeps the single ≤ 20% crossing rule.
 - **Bark** and **Gotify** push notifications for low/full battery events, with per-event toggles.
 - Launch at login (`SMAppService`), a Settings window, and version display.
 

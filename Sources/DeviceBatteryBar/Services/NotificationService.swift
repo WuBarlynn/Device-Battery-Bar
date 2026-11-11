@@ -3,6 +3,15 @@ import UserNotifications
 
 /// Low-battery / full-battery notifications, honoring the settings toggle
 /// and debounced to avoid spamming on every refresh.
+///
+/// Low-battery rule for the keyboard (two-stage, so a flaky reading can never
+/// fire an alert on its own):
+///   1. 观察区（armed）: the level has to drop below 30% at least once.
+///   2. 触发: only then may a reading at or below 20% notify.
+///   3. 复位: after notifying, nothing more is sent until the level is back at
+///      30%+ (normally while charging), so a keyboard hovering at 18–20% does not
+///      buzz on every poll.
+/// The mouse keeps the single 20% crossing rule.
 @MainActor
 final class NotificationService {
     /// Mirrors the `notificationsEnabled` key written by SettingsView's
@@ -16,6 +25,9 @@ final class NotificationService {
     private var lastFullAt: [DeviceKind: Date] = [:]
     private let center = UNUserNotificationCenter.current()
     private let pushService = PushNotificationService()
+
+    /// Keyboard two-stage gate (arm < 30%, fire ≤ 20%, reset at ≥ 30%).
+    private var keyboardGate = LowBatteryGate(armThreshold: 30, fireThreshold: 20)
 
     private let lowThreshold = 20
     private let debounceInterval: TimeInterval = 15 * 60
@@ -38,8 +50,7 @@ final class NotificationService {
     private func evaluateDevice(kind: DeviceKind, old: DeviceState, new: DeviceState) {
         guard new.isPresent, let newPercent = new.percent else { return }
 
-        // Low: crossing into <= threshold.
-        if newPercent <= lowThreshold && (old.percent == nil || old.percent! > lowThreshold) {
+        if shouldNotifyLow(kind: kind, old: old, percent: newPercent) {
             if debounce(&lastLowAt[kind], interval: debounceInterval) {
                 if notificationsEnabled {
                     post(title: "\(new.name) 电量低", body: "当前电量 \(newPercent)%")
@@ -62,6 +73,19 @@ final class NotificationService {
                 post(title: "\(new.name) 已充满", body: "电量 100%")
             }
             pushService.sendFullBattery(name: new.name)
+        }
+    }
+
+    // MARK: - Low battery rules
+
+    private func shouldNotifyLow(kind: DeviceKind, old: DeviceState, percent: Int) -> Bool {
+        switch kind {
+        case .mouse:
+            // Single threshold: crossing into ≤ 20%.
+            return percent <= lowThreshold && (old.percent == nil || old.percent! > lowThreshold)
+
+        case .keyboard:
+            return keyboardGate.update(percent: percent, previousPercent: old.percent)
         }
     }
 

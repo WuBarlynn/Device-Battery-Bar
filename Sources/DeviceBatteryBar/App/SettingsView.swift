@@ -43,7 +43,7 @@ struct SettingsView: View {
             } header: {
                 Text("推送通知")
             } footer: {
-                Text("电量跌破 20% 或充满到 100% 时，向下方已启用的 Bark / Gotify 服务发送推送。")
+                Text("键盘：先跌破 30% 进入低电观察，再掉到 20% 及以下才提醒；回到 30% 以上才重新生效。鼠标：跌破 20% 提醒。充满到 100% 也会提醒。")
             }
 
             Section {
