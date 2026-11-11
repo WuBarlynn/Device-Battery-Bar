@@ -11,3 +11,11 @@ build/
 
 # Icon generation intermediate
 AppIcon.iconset/
+
+# Python (Tools/legacy-python)
+__pycache__/
+*.pyc
+.venv/
+
+# Compiled BAS probe (build from bt_bas_read.swift)
+Tools/legacy-python/bt_bas_read

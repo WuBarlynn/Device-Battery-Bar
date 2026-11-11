@@ -5,7 +5,9 @@ A native macOS menu-bar app that shows the battery level of two wireless devices
 - **Inner ring** — Logitech mouse (via [OpenLogi](https://github.com/AprilNEA/OpenLogi) / Logi Bolt)
 - **Outer ring** — NuPhy Node75 LP keyboard (via Bluetooth Battery Service)
 
-No Logi Options+ required. This is a from-scratch Swift reimplementation of an earlier Python prototype.
+No Logi Options+ required. This is a from-scratch Swift reimplementation of an earlier Python prototype;
+the prototype and the one-off probes that established the data sources are kept under [`Tools/`](Tools/README.md)
+for reference only (they are not part of the build).
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
@@ -74,8 +76,10 @@ The release build is ad-hoc signed and **not notarized**. On first open, right-c
 
 ## Project structure
 
+Everything lives in one repository; only `Sources/` is compiled by SwiftPM.
+
 ```
-DeviceBatteryBar/
+menubar-battery/
 ├── Package.swift                       # Swift Package Manager, macOS 14+
 ├── Sources/DeviceBatteryBar/
 │   ├── App/
@@ -86,14 +90,24 @@ DeviceBatteryBar/
 │   ├── Services/
 │   │   ├── LogitechBatteryService.swift
 │   │   ├── NuPhyBatteryService.swift
-│   │   ├── BatteryMonitor.swift
+│   │   ├── BatteryMonitor.swift        # poll loop, keeps last good reading
 │   │   ├── NotificationService.swift   # local notifications
 │   │   └── PushNotificationService.swift  # Bark + Gotify
 │   └── Models/
-│       └── DeviceBatteryState.swift
-├── Resources/Info.plist
-└── Scripts/build_app.sh
+│       └── DeviceBatteryState.swift    # state types + LowBatteryGate
+├── Resources/                          # Info.plist, AppIcon.icns
+├── Scripts/
+│   ├── build_app.sh                    # swift build + assemble .app
+│   └── generate_icon.swift             # icon generation from the ring drawing
+├── Docs/
+│   └── 开发文档-交接.md                 # 需求/数据源/禁止事项（中文交接文档）
+├── Tools/                              # 不参与构建，仅参考
+│   ├── legacy-python/                  # rumps MVP + bt_bas_read
+│   └── probes/                         # 早期一次性探测脚本
+└── README.md
 ```
+
+Build artifacts (`build/`, `.build/`, `*.dmg`, `AppIcon.iconset/`) are git-ignored.
 
 ## License
 

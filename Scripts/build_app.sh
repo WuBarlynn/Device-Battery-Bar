@@ -3,7 +3,7 @@
 # Usage: ./Scripts/build_app.sh [release|debug]
 set -euo pipefail
 
-cd "$(dirname "$0")/.."   # DeviceBatteryBar/
+cd "$(dirname "$0")/.."   # repo root
 
 CONFIG="${1:-release}"
 BIN_NAME="DeviceBatteryBar"
