@@ -11,7 +11,7 @@ for reference only (they are not part of the build).
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
-![Version](https://img.shields.io/badge/version-1.3.2-blue)
+![Version](https://img.shields.io/badge/version-1.3.3-blue)
 
 ## Features
 
@@ -21,9 +21,11 @@ for reference only (they are not part of the build).
 - Click the icon for a popover with per-device name, battery percentage, and connection type
   (e.g. `OpenLogi / Logi Bolt`, `蓝牙`, `2.4G（仅在线）`, `有线`, `无设备`).
 - Local low-battery and full (100%) notifications — debounced and toggleable.
-  Keyboard uses a two-stage rule: it must first drop below **30%** (armed), and only then
+  The keyboard uses a two-stage rule: it must first drop below **30%** (armed), and only then
   notify at **≤ 20%**; it re-arms only after recovering to 30%+, so a keyboard hovering at
   18–20% does not buzz on every poll. The mouse keeps the single ≤ 20% crossing rule.
+- If the Logitech read fails, the inner ring clears and the popover shows 「读取失败」 with the
+  reason, instead of a stale percentage.
 - **Bark** and **Gotify** push notifications for low/full battery events, with per-event toggles.
 - Launch at login (`SMAppService`), a Settings window, and version display.
 
@@ -36,7 +38,7 @@ for reference only (they are not part of the build).
 
 | Device | Source |
 |--------|--------|
-| Logitech mouse | OpenLogi CLI — `openlogi api devices` when available, otherwise `openlogi list`. Never opens a second HID++ session against the Bolt receiver. |
+| Logitech mouse | OpenLogi CLI — `openlogi api devices` (JSON envelope, 0.8.17+) with `openlogi list` as fallback. Each call is hard-capped at 5 s and SIGKILLed, so a wedged helper cannot stall the poll loop. Never opens a second HID++ session against the Bolt receiver. |
 | NuPhy Bluetooth | CoreBluetooth Battery Service `0x180F`, characteristic `0x2A19`. |
 | NuPhy 2.4G / wired | Read-only IOKit USB enumeration. 2.4G reports "online / unknown" only — the app never writes vendor HID commands. |
 

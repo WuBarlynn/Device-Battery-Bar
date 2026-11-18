@@ -56,13 +56,13 @@ final class BatteryMonitor: ObservableObject {
 
     func refresh() async {
         async let keyboard = nuphy.read()
-        let mouse = await Task.detached(priority: .utility) {
+        let mouseOutcome = await Task.detached(priority: .utility) {
             LogitechBatteryService.read()
         }.value
         let kb = await keyboard
 
         let old = snapshot
-        let newSnapshot = BatterySnapshot(mouse: holdingLastGood(mouse), keyboard: holdingLastGood(kb))
+        let newSnapshot = BatterySnapshot(mouse: mouseState(mouseOutcome), keyboard: holdingLastGood(kb))
         snapshot = newSnapshot
         lastUpdated = Date()
         notifier.evaluate(old: old, new: newSnapshot)
@@ -86,6 +86,42 @@ final class BatteryMonitor: ObservableObject {
         f.dateFormat = "HH:mm:ss"
         return f
     }()
+
+    /// Maps one OpenLogi outcome to the mouse row/ring. A failed read is shown
+    /// as a cleared ring plus an explicit 「读取失败」 row — never as a stale
+    /// percentage, so the failure is visible instead of silently papered over.
+    private func mouseState(_ outcome: LogitechReadOutcome) -> DeviceState {
+        switch outcome {
+        case .device(let device):
+            return DeviceState(
+                kind: .mouse,
+                name: device.name,
+                percent: device.percent,
+                isCharging: device.isCharging,
+                isPresent: true,
+                connectionLabel: "OpenLogi / Logi Bolt",
+                statusText: device.status,
+                warning: nil
+            )
+
+        case .noDevices:
+            return .absent(kind: .mouse, name: "罗技鼠标")
+
+        case .failed(let reason):
+            // Present-but-unknown: gray track + "?" ring, and the popover says
+            // exactly why there is no number.
+            return DeviceState(
+                kind: .mouse,
+                name: "罗技鼠标",
+                percent: nil,
+                isCharging: false,
+                isPresent: true,
+                connectionLabel: "读取失败",
+                statusText: nil,
+                warning: reason
+            )
+        }
+    }
 
     /// Remembers every valid reading, and substitutes the previous one when a
     /// fresh read comes back empty (0 is never a valid keyboard reading). Only
