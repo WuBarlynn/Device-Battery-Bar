@@ -11,7 +11,7 @@ for reference only (they are not part of the build).
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
-![Version](https://img.shields.io/badge/version-1.4.0-blue)
+![Version](https://img.shields.io/badge/version-1.4.1-blue)
 
 ## Features
 
@@ -32,7 +32,9 @@ for reference only (they are not part of the build).
   (`~/Library/Application Support/Device Battery Bar/battery-history.sqlite`).
   Missing readings and a sudden drop all the way to 0% (a known gauge glitch;
   keyboard 0% is never treated as valid) are skipped. Open the curve from the
-  popover with **电量历史**.
+  popover with **电量历史**. The chart shows the last reading in each bucket
+  (hourly over 24 hours, every 6 hours over 7 days, daily over 30 days); empty
+  buckets stay as gaps, not 0%. Hover a point to see its percentage.
 
 ## Requirements
 
