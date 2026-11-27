@@ -11,7 +11,7 @@ for reference only (they are not part of the build).
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
-![Version](https://img.shields.io/badge/version-1.3.3-blue)
+![Version](https://img.shields.io/badge/version-1.4.0-blue)
 
 ## Features
 
@@ -28,6 +28,11 @@ for reference only (they are not part of the build).
   reason, instead of a stale percentage.
 - **Bark** and **Gotify** push notifications for low/full battery events, with per-event toggles.
 - Launch at login (`SMAppService`), a Settings window, and version display.
+- **Battery history**: each successful poll is stored in a local SQLite database
+  (`~/Library/Application Support/Device Battery Bar/battery-history.sqlite`).
+  Missing readings and a sudden drop all the way to 0% (a known gauge glitch;
+  keyboard 0% is never treated as valid) are skipped. Open the curve from the
+  popover with **电量历史**.
 
 ## Requirements
 
@@ -78,7 +83,7 @@ The release build is ad-hoc signed and **not notarized**. On first open, right-c
 
 ## Project structure
 
-Everything lives in one repository; only `Sources/` is compiled by SwiftPM.
+Everything lives in one repository. The app target compiles `Sources/DeviceBatteryBar/` plus the `BatteryHistory` library; unit tests live under `Tests/`.
 
 ```
 menubar-battery/
@@ -88,6 +93,7 @@ menubar-battery/
 │   │   ├── DeviceBatteryBarApp.swift   # @main · MenuBarExtra + Settings
 │   │   ├── MenuBarIcon.swift           # gap-ring status icon
 │   │   ├── PopoverContentView.swift    # click-through detail panel
+│   │   ├── BatteryHistoryView.swift    # drain curve window
 │   │   └── SettingsView.swift          # launch-at-login / notifications / push
 │   ├── Services/
 │   │   ├── LogitechBatteryService.swift
@@ -97,6 +103,8 @@ menubar-battery/
 │   │   └── PushNotificationService.swift  # Bark + Gotify
 │   └── Models/
 │       └── DeviceBatteryState.swift    # state types + LowBatteryGate
+├── Sources/BatteryHistory/             # SQLite store + sample filter (library)
+├── Tests/BatteryHistoryTests/
 ├── Resources/                          # Info.plist, AppIcon.icns
 ├── Scripts/
 │   ├── build_app.sh                    # swift build + assemble .app

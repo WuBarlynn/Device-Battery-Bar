@@ -4,6 +4,7 @@ import AppKit
 struct PopoverContentView: View {
     @EnvironmentObject private var monitor: BatteryMonitor
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -35,6 +36,7 @@ struct PopoverContentView: View {
                     Task { await monitor.refresh() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                Button("电量历史") { openHistoryWindow() }
                 Button("设置…") { openSettingsWindow() }
                 Spacer()
                 Button("退出") { NSApp.terminate(nil) }
@@ -42,6 +44,20 @@ struct PopoverContentView: View {
         }
         .padding(14)
         .frame(width: 300)
+    }
+
+    /// Open the history chart and bring it forward. Menu-bar-only apps need an
+    /// explicit activation or the window stays behind the current front app.
+    private func openHistoryWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        openWindow(id: "battery-history")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            NSApp.activate(ignoringOtherApps: true)
+            let history = NSApp.windows.first {
+                $0.identifier?.rawValue == "battery-history" || $0.title == "电量历史"
+            }
+            history?.makeKeyAndOrderFront(nil)
+        }
     }
 
     /// Open Settings and bring its window to the front. A `LSUIElement` app is

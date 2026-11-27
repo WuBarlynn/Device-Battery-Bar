@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import BatteryHistory
 
 /// Owns the refresh loop and merges both device sources into one snapshot.
 @MainActor
@@ -8,9 +9,12 @@ final class BatteryMonitor: ObservableObject {
 
     @Published private(set) var snapshot: BatterySnapshot
     @Published private(set) var lastUpdated: Date?
+    /// Bumped after a new history row is stored so the chart window can refresh.
+    @Published private(set) var historyRevision: Int = 0
 
     private let nuphy = NuPhyBatteryService()
     private let notifier: NotificationService
+    private let historyStore: BatteryHistoryStore?
     private var refreshTask: Task<Void, Never>?
 
     private static let normalInterval: TimeInterval = 60
@@ -35,6 +39,13 @@ final class BatteryMonitor: ObservableObject {
         )
         self.notifier = NotificationService()
         self.notifier.requestAuthorization()
+        do {
+            self.historyStore = try BatteryHistoryStore(databaseURL: BatteryHistoryStore.defaultDatabaseURL())
+        } catch {
+            self.historyStore = nil
+            let line = "BatteryHistoryStore open failed: \(error)\n"
+            FileHandle.standardError.write(Data(line.utf8))
+        }
     }
 
     func start() {
@@ -54,6 +65,10 @@ final class BatteryMonitor: ObservableObject {
         refreshTask = nil
     }
 
+    func historySamples(kind: DeviceKind, from: Date, to: Date) -> [BatteryHistorySample] {
+        (try? historyStore?.samples(deviceKind: kind.rawValue, from: from, to: to)) ?? []
+    }
+
     func refresh() async {
         async let keyboard = nuphy.read()
         let mouseOutcome = await Task.detached(priority: .utility) {
@@ -65,6 +80,8 @@ final class BatteryMonitor: ObservableObject {
         let newSnapshot = BatterySnapshot(mouse: mouseState(mouseOutcome), keyboard: holdingLastGood(kb))
         snapshot = newSnapshot
         lastUpdated = Date()
+        // Record the fresh query results, never a carried-forward last-good value.
+        recordHistory(mouse: mouseOutcome, keyboard: kb)
         notifier.evaluate(old: old, new: newSnapshot)
         debugDump(newSnapshot)
     }
@@ -149,5 +166,50 @@ final class BatteryMonitor: ObservableObject {
         carried.percent = last.percent
         carried.statusText = "上次读数（本次读取失败）"
         return carried
+    }
+
+    /// Persist fresh poll results. Failed / missing / spurious-0% readings are
+    /// skipped by `BatterySampleFilter`; a store error must not break polling.
+    private func recordHistory(mouse outcome: LogitechReadOutcome, keyboard raw: DeviceState) {
+        guard let historyStore else { return }
+        var wrote = false
+
+        switch outcome {
+        case .device(let device):
+            let proposal = BatterySampleProposal(
+                deviceKind: DeviceKind.mouse.rawValue,
+                deviceName: device.name,
+                percent: device.percent,
+                isCharging: device.isCharging,
+                isPresent: true,
+                isFreshReading: true
+            )
+            wrote = record(proposal, into: historyStore) || wrote
+        case .noDevices, .failed:
+            break
+        }
+
+        let keyboardProposal = BatterySampleProposal(
+            deviceKind: raw.kind.rawValue,
+            deviceName: raw.name,
+            percent: raw.percent,
+            isCharging: raw.isCharging,
+            isPresent: raw.isPresent,
+            isFreshReading: true
+        )
+        wrote = record(keyboardProposal, into: historyStore) || wrote
+        if wrote {
+            historyRevision += 1
+        }
+    }
+
+    private func record(_ proposal: BatterySampleProposal, into store: BatteryHistoryStore) -> Bool {
+        do {
+            return try store.record(proposal) != nil
+        } catch {
+            let line = "BatteryHistoryStore record failed: \(error)\n"
+            FileHandle.standardError.write(Data(line.utf8))
+            return false
+        }
     }
 }

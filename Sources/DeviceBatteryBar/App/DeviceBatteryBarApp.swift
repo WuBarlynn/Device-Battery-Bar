@@ -20,6 +20,12 @@ struct DeviceBatteryBarApp: App {
             SettingsView()
                 .environmentObject(monitor)
         }
+
+        Window("电量历史", id: "battery-history") {
+            BatteryHistoryView()
+                .environmentObject(monitor)
+        }
+        .defaultSize(width: 640, height: 520)
     }
 }
 

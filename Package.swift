@@ -7,9 +7,22 @@ let package = Package(
         .macOS(.v14)
     ],
     targets: [
+        .target(
+            name: "BatteryHistory",
+            path: "Sources/BatteryHistory",
+            linkerSettings: [
+                .linkedLibrary("sqlite3")
+            ]
+        ),
         .executableTarget(
             name: "DeviceBatteryBar",
+            dependencies: ["BatteryHistory"],
             path: "Sources/DeviceBatteryBar"
+        ),
+        .testTarget(
+            name: "BatteryHistoryTests",
+            dependencies: ["BatteryHistory"],
+            path: "Tests/BatteryHistoryTests"
         )
     ]
 )
