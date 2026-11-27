@@ -11,7 +11,7 @@ for reference only (they are not part of the build).
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
-![Version](https://img.shields.io/badge/version-1.3.3-blue)
+![Version](https://img.shields.io/badge/version-1.4.0-blue)
 
 ## Features
 
@@ -20,6 +20,10 @@ for reference only (they are not part of the build).
   - Each ring fills clockwise from 12 o'clock, with a gray track underneath the gap.
 - Click the icon for a popover with per-device name, battery percentage, and connection type
   (e.g. `OpenLogi / Logi Bolt`, `蓝牙`, `2.4G（仅在线）`, `有线`, `无设备`).
+- **Battery history curve**: each successful poll is stored in a local SQLite database
+  (`~/Library/Application Support/DeviceBatteryBar/battery_history.sqlite`). Open **电量曲线**
+  from the popover to chart mouse / keyboard drain over 24h · 7d · 30d. Nil / unknown samples
+  and glitchy sudden drops to 0% are not recorded (keyboard still treats 0 as a gauge artefact).
 - Local low-battery and full (100%) notifications — debounced and toggleable.
   The keyboard uses a two-stage rule: it must first drop below **30%** (armed), and only then
   notify at **≤ 20%**; it re-arms only after recovering to 30%+, so a keyboard hovering at
@@ -88,11 +92,13 @@ menubar-battery/
 │   │   ├── DeviceBatteryBarApp.swift   # @main · MenuBarExtra + Settings
 │   │   ├── MenuBarIcon.swift           # gap-ring status icon
 │   │   ├── PopoverContentView.swift    # click-through detail panel
+│   │   ├── BatteryHistoryView.swift    # Swift Charts history window
 │   │   └── SettingsView.swift          # launch-at-login / notifications / push
 │   ├── Services/
 │   │   ├── LogitechBatteryService.swift
 │   │   ├── NuPhyBatteryService.swift
 │   │   ├── BatteryMonitor.swift        # poll loop, keeps last good reading
+│   │   ├── BatteryHistoryStore.swift   # SQLite history + 0% glitch filter
 │   │   ├── NotificationService.swift   # local notifications
 │   │   └── PushNotificationService.swift  # Bark + Gotify
 │   └── Models/

@@ -4,6 +4,7 @@ import AppKit
 struct PopoverContentView: View {
     @EnvironmentObject private var monitor: BatteryMonitor
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -35,13 +36,16 @@ struct PopoverContentView: View {
                     Task { await monitor.refresh() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                Button("电量曲线") {
+                    BatteryHistoryWindow.present(openWindow: openWindow)
+                }
                 Button("设置…") { openSettingsWindow() }
                 Spacer()
                 Button("退出") { NSApp.terminate(nil) }
             }
         }
         .padding(14)
-        .frame(width: 300)
+        .frame(width: 320)
     }
 
     /// Open Settings and bring its window to the front. A `LSUIElement` app is

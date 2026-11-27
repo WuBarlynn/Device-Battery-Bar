@@ -61,6 +61,9 @@ final class BatteryMonitor: ObservableObject {
         }.value
         let kb = await keyboard
 
+        // Persist raw successful readings before any carry-forward UI smoothing.
+        recordHistory(mouse: mouseOutcome, keyboard: kb)
+
         let old = snapshot
         let newSnapshot = BatterySnapshot(mouse: mouseState(mouseOutcome), keyboard: holdingLastGood(kb))
         snapshot = newSnapshot
@@ -69,7 +72,31 @@ final class BatteryMonitor: ObservableObject {
         debugDump(newSnapshot)
     }
 
-/// Diagnostics only, off unless `DBB_DEBUG_STATE=1` is set in the
+    /// Store valid samples only. Nil / failed / absent / carried-forward values
+    /// never reach the DB; `BatteryHistoryStore.shouldAccept` rejects glitchy 0%.
+    private func recordHistory(mouse: LogitechReadOutcome, keyboard: DeviceState) {
+        let store = BatteryHistoryStore.shared
+        if case .device(let device) = mouse {
+            store.record(
+                device: .mouse,
+                percent: device.percent,
+                isCharging: device.isCharging
+            )
+        }
+        // Keyboard: only a live Bluetooth percentage (1...100 already enforced
+        // upstream). 2.4G/wired "online / unknown" and absent devices skip.
+        if keyboard.isPresent,
+           keyboard.connectionLabel == "蓝牙",
+           let percent = keyboard.percent {
+            store.record(
+                device: .keyboard,
+                percent: percent,
+                isCharging: keyboard.isCharging
+            )
+        }
+    }
+
+    /// Diagnostics only, off unless `DBB_DEBUG_STATE=1` is set in the
     /// environment: prints one line per refresh to stderr.
     private func debugDump(_ s: BatterySnapshot) {
         guard ProcessInfo.processInfo.environment["DBB_DEBUG_STATE"] != nil else { return }

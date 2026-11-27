@@ -9,7 +9,10 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "DeviceBatteryBar",
-            path: "Sources/DeviceBatteryBar"
+            path: "Sources/DeviceBatteryBar",
+            linkerSettings: [
+                .linkedLibrary("sqlite3")
+            ]
         )
     ]
 )
