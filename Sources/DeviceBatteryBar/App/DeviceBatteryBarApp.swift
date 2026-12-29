@@ -25,7 +25,7 @@ struct DeviceBatteryBarApp: App {
             BatteryHistoryView()
                 .environmentObject(monitor)
         }
-        .defaultSize(width: 640, height: 560)
+        .defaultSize(width: 1000, height: 820)
     }
 }
 

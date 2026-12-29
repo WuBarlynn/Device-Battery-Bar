@@ -69,6 +69,38 @@ final class BatteryMonitor: ObservableObject {
         (try? historyStore?.samples(deviceKind: kind.rawValue, from: from, to: to)) ?? []
     }
 
+    private func requireHistoryStore() throws -> BatteryHistoryStore {
+        guard let historyStore else {
+            throw BatteryHistoryError.openFailed(BatteryHistoryStore.defaultDatabaseURL().path)
+        }
+        return historyStore
+    }
+
+    func historyOverview() throws -> HistoryOverview {
+        let store = try requireHistoryStore()
+        let mouse = try store.earliest(deviceKind: DeviceKind.mouse.rawValue)?.recordedAt
+        let keyboard = try store.earliest(deviceKind: DeviceKind.keyboard.rawValue)?.recordedAt
+        return HistoryOverview(
+            earliest: [mouse, keyboard].compactMap { $0 }.min(),
+            count: try store.totalCount()
+        )
+    }
+
+    func historyReport(kind: DeviceKind, period: BatteryHistoryPeriod, size: BatteryHistoryBucketSize) throws -> BatteryHistoryReport {
+        let store = try requireHistoryStore()
+        let rows = try store.samples(deviceKind: kind.rawValue, period: period)
+        let baseline = try store.previous(deviceKind: kind.rawValue, before: period.start)
+        return BatteryHistoryAnalysis.report(samples: rows, baseline: baseline, period: period, size: size)
+    }
+
+    func latestHistory(kind: DeviceKind) throws -> BatteryHistorySample? {
+        try requireHistoryStore().latest(deviceKind: kind.rawValue)
+    }
+
+    func backupHistory(to url: URL) throws {
+        try requireHistoryStore().backup(to: url)
+    }
+
     func refresh() async {
         async let keyboard = nuphy.read()
         let mouseOutcome = await Task.detached(priority: .utility) {
@@ -212,4 +244,9 @@ final class BatteryMonitor: ObservableObject {
             return false
         }
     }
+}
+
+struct HistoryOverview {
+    var earliest: Date?
+    var count: Int
 }

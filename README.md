@@ -11,7 +11,7 @@ for reference only (they are not part of the build).
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
-![Version](https://img.shields.io/badge/version-1.4.1-blue)
+![Version](https://img.shields.io/badge/version-1.5.0-blue)
 
 ## Features
 
@@ -28,13 +28,20 @@ for reference only (they are not part of the build).
   reason, instead of a stale percentage.
 - **Bark** and **Gotify** push notifications for low/full battery events, with per-event toggles.
 - Launch at login (`SMAppService`), a Settings window, and version display.
-- **Battery history**: each successful poll is stored in a local SQLite database
+- **Battery history**: each successful poll is stored permanently in a local SQLite database
   (`~/Library/Application Support/Device Battery Bar/battery-history.sqlite`).
-  Missing readings and a sudden drop all the way to 0% (a known gauge glitch;
-  keyboard 0% is never treated as valid) are skipped. Open the curve from the
-  popover with **电量历史**. The chart shows the last reading in each bucket
-  (hourly over 24 hours, every 6 hours over 7 days, daily over 30 days); empty
-  buckets stay as gaps, not 0%. Hover a point to see its percentage.
+  The app never prunes history, uses WAL with transactional writes, and offers a full database
+  backup from the history window. Missing readings and a sudden drop all the way to 0%
+  (a known gauge glitch; keyboard 0% is never treated as valid) are skipped.
+  Open the curve from the popover with **电量历史**.
+  - Ranges: 24 hours (hourly), 7 days (every 6 hours), 30 days and 3 months (daily),
+    6 months (every 2 days), 1 year (weekly), and all history (automatic).
+    Navigate to previous/next periods or select a calendar month.
+  - Summary cards show consumption, average drain, estimated remaining time, and charging.
+    The redesigned window also contains battery and consumption charts, charging events,
+    and a detailed interval table.
+  - Each point is the last reading in its bucket. Empty buckets remain gaps.
+    Hover to see the percentage, sample time, and consumption.
 
 ## Requirements
 
@@ -62,6 +69,8 @@ open "/Applications/Device Battery Bar.app"
 Or open `Package.swift` in Xcode and run (debug only — launch-at-login needs an installed `.app`).
 
 On first launch, grant **Bluetooth** and **Notification** permissions when prompted.
+
+Run the unit tests with `swift test`.
 
 ## Push notifications (Bark / Gotify)
 
@@ -95,7 +104,8 @@ menubar-battery/
 │   │   ├── DeviceBatteryBarApp.swift   # @main · MenuBarExtra + Settings
 │   │   ├── MenuBarIcon.swift           # gap-ring status icon
 │   │   ├── PopoverContentView.swift    # click-through detail panel
-│   │   ├── BatteryHistoryView.swift    # drain curve window
+│   │   ├── BatteryHistoryView.swift    # history window and statistics
+│   │   ├── BatteryHistoryCharts.swift  # battery and consumption charts
 │   │   └── SettingsView.swift          # launch-at-login / notifications / push
 │   ├── Services/
 │   │   ├── LogitechBatteryService.swift
@@ -105,7 +115,7 @@ menubar-battery/
 │   │   └── PushNotificationService.swift  # Bark + Gotify
 │   └── Models/
 │       └── DeviceBatteryState.swift    # state types + LowBatteryGate
-├── Sources/BatteryHistory/             # SQLite store + sample filter (library)
+├── Sources/BatteryHistory/             # SQLite store, filtering, aggregation, and consumption analysis (library)
 ├── Tests/BatteryHistoryTests/
 ├── Resources/                          # Info.plist, AppIcon.icns
 ├── Scripts/
