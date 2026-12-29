@@ -151,6 +151,103 @@ final class BatteryHistoryAnalysisTests: XCTestCase {
         XCTAssertNil(single.daysPerFullCharge)
     }
 
+    func testMapsInferredAndFlaggedChargingIdenticallyAcrossAllRanges() {
+        let start = date(2026, 12, 8)
+        // Hourly readings over two days, with a gradual charge across midnight.
+        let levels = Array(repeating: 30, count: 23) + [40, 50, 60, 60, 59, 58]
+        func make(flagged: Bool) -> [BatteryHistorySample] {
+            levels.enumerated().map { i, level in
+                BatteryHistorySample(
+                    id: Int64(i + 1), deviceKind: "keyboard", deviceName: "keyboard",
+                    percent: level, isCharging: flagged && (23...25).contains(i),
+                    recordedAt: start.addingTimeInterval(TimeInterval(i) * 3600 + 60)
+                )
+            }
+        }
+        let inferredSamples = make(flagged: false)
+        let flaggedSamples = make(flagged: true)
+        let now = start.addingTimeInterval(TimeInterval(levels.count) * 3600)
+
+        for range in BatteryHistoryRange.allCases {
+            let period = BatteryHistoryPeriod.make(range: range, now: now, earliest: start, calendar: calendar)
+            let size = range.bucketSize(from: period.start, to: period.end)
+            let inferred = BatteryHistoryAnalysis.report(samples: inferredSamples, period: period, size: size, calendar: calendar)
+            let flagged = BatteryHistoryAnalysis.report(samples: flaggedSamples, period: period, size: size, calendar: calendar)
+            XCTAssertEqual(inferred.charges.count, 1, range.rawValue)
+            XCTAssertEqual(inferred.charges.first?.isInferred, true, range.rawValue)
+            XCTAssertFalse(inferred.charging.isEmpty, range.rawValue)
+            XCTAssertEqual(inferred.charging, flagged.charging, range.rawValue)
+            XCTAssertEqual(inferred.charging.values.reduce(0) { $0 + $1.gained }, 30, range.rawValue)
+            // A long-range bucket can contain the entire charge; its point and
+            // background are then green even when there is no preceding bucket.
+            let chargingBucketIndices = inferred.buckets.indices.filter {
+                inferred.charging[inferred.buckets[$0].start] != nil
+            }
+            if chargingBucketIndices.contains(where: { $0 > 0 }) {
+                XCTAssertTrue(inferred.chartSegments.contains { $0.isCharging }, range.rawValue)
+            }
+            for segment in inferred.chartSegments {
+                XCTAssertEqual(segment.isCharging, inferred.charging[segment.to.start] != nil, range.rawValue)
+            }
+            XCTAssertEqual(
+                inferred.chartSegments.map(\.isCharging),
+                flagged.chartSegments.map(\.isCharging),
+                range.rawValue
+            )
+        }
+    }
+
+    func testMarksEveryBucketInsideInferredChargeAndPreservesGaps() throws {
+        // base is 2026-01-01 00:00 UTC = 08:00 in Shanghai.
+        let samples = [
+            s(1, 0, 20), s(2, 30, 30),
+            s(3, 65, 40), s(4, 125, 50),
+            s(5, 185, 49), s(6, 245, 47)
+        ]
+        let r = analyze(samples, size: .hour)
+        let starts = r.buckets.map(\.start)
+        XCTAssertEqual(starts.count, 5)
+        XCTAssertEqual(Set(r.charging.keys), Set(starts.prefix(3)))
+        XCTAssertEqual(r.charging[starts[0]]?.gained, 10)
+        XCTAssertEqual(r.charging[starts[1]]?.gained, 10)
+        XCTAssertEqual(r.charging[starts[2]]?.gained, 10)
+        XCTAssertEqual(r.charging[starts[0]]?.label, "充电 +10%")
+        XCTAssertEqual(r.chartSegments.map(\.isCharging), [true, true, false, false])
+        XCTAssertTrue(r.buckets.allSatisfy { !$0.isCharging }, "Raw charging flags must not change")
+
+        let gap = analyze([
+            s(1, 0, 20), s(2, 300, 80), s(3, 360, 79)
+        ], size: .hour)
+        XCTAssertEqual(gap.buckets.count, 3)
+        XCTAssertEqual(gap.charging.keys.sorted(), [gap.buckets[1].start])
+        XCTAssertEqual(gap.charging[gap.buckets[1].start]?.gained, 60)
+        // Preserve the existing gap; do not invent a continuous line across it.
+        XCTAssertEqual(gap.chartSegments.count, 1)
+        XCTAssertEqual(gap.chartSegments.first?.isCharging, false)
+
+        let baseline = s(1, -600, 25)
+        let period = BatteryHistoryPeriod(start: base, end: base.addingTimeInterval(7200), endInclusive: true)
+        let carried = BatteryHistoryAnalysis.report(
+            samples: [s(2, 5, 70), s(3, 10, 75)],
+            baseline: baseline, period: period, size: .hour, calendar: calendar
+        )
+        let charge = try XCTUnwrap(carried.charging[carried.buckets[0].start])
+        XCTAssertEqual(charge.gained, 50)
+        XCTAssertTrue(charge.isOngoing)
+        XCTAssertEqual(charge.label, "充电中 · +50%")
+    }
+
+    func testTransientReboundDoesNotMarkBucketsAsCharging() throws {
+        let r = analyze([s(1, 0, 25), s(2, 10, 30), s(3, 30, 25), s(4, 70, 20)])
+        XCTAssertTrue(r.charges.isEmpty)
+        XCTAssertTrue(r.charging.isEmpty)
+        XCTAssertFalse(r.chartSegments.contains { $0.isCharging })
+
+        let initial = analyze([s(1, 0, 80, true), s(2, 10, 85, true), s(3, 70, 84)])
+        XCTAssertEqual(initial.charging.keys.sorted(), [initial.buckets[0].start])
+        XCTAssertEqual(initial.charging[initial.buckets[0].start]?.gained, 5)
+    }
+
     func testOldRowsAreNeverPrunedAfterInsertOrReopen() throws {
         let url = directory.appendingPathComponent("history.sqlite")
         var store: BatteryHistoryStore? = try BatteryHistoryStore(databaseURL: url)

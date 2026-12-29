@@ -281,7 +281,9 @@ struct BatteryHistoryView: View {
         let rate = report.averagePerDay
         let remaining: String = {
             guard let displayed else { return "—" }
-            if displayed.isCharging { return "充电中" }
+            let inferredOngoing = report.last?.recordedAt == displayed.recordedAt
+                && report.charges.last?.isOngoing == true
+            if displayed.isCharging || inferredOngoing { return "充电中" }
             return report.remainingDays(for: displayed.percent).map(HistoryFormat.days) ?? "数据不足"
         }()
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
@@ -430,8 +432,16 @@ struct BatteryHistoryView: View {
                     ForEach(visible) { bucket in
                         let end = BatteryHistoryBucketing.endOfBucket(bucket.start, size: size)
                         HStack {
-                            Text("\(HistoryFormat.date(bucket.start, "yyyy-MM-dd HH:mm")) – \(HistoryFormat.date(end, size == .hour || size == .sixHours ? "MM-dd HH:mm" : "MM-dd"))")
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            HStack(spacing: 6) {
+                                Text("\(HistoryFormat.date(bucket.start, "yyyy-MM-dd HH:mm")) – \(HistoryFormat.date(end, size == .hour || size == .sixHours ? "MM-dd HH:mm" : "MM-dd"))")
+                                if let charge = report.charging[bucket.start] {
+                                    Label(charge.label, systemImage: "bolt.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.green)
+                                        .fixedSize()
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             Text(HistoryFormat.date(bucket.recordedAt, "MM-dd HH:mm"))
                                 .frame(width: 120, alignment: .leading)
                             Text("\(bucket.percent)%")

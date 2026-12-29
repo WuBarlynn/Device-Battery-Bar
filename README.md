@@ -11,7 +11,7 @@ for reference only (they are not part of the build).
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
-![Version](https://img.shields.io/badge/version-1.5.0-blue)
+![Version](https://img.shields.io/badge/version-1.5.1-blue)
 
 ## Features
 
@@ -42,6 +42,8 @@ for reference only (they are not part of the build).
     and a detailed interval table.
   - Each point is the last reading in its bucket. Empty buckets remain gaps.
     Hover to see the percentage, sample time, and consumption.
+  - Charging, whether reported by the device or inferred from a sustained rise,
+    is shown in green on both charts and identified in hover tips and the interval table.
 
 ## Requirements
 

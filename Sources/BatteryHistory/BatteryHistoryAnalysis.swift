@@ -15,7 +15,33 @@ public struct BatteryChargeEvent: Equatable, Identifiable, Sendable {
     public var gained: Int { max(0, toPercent - fromPercent) }
 }
 
+/// Display-only charging information for one bucket. Flagged and inferred
+/// charging are represented identically; stored samples remain unchanged.
+public struct BatteryBucketCharge: Equatable, Sendable {
+    public var gained: Int
+    public var fromPercent: Int
+    public var toPercent: Int
+    public var isOngoing: Bool
+
+    public var label: String {
+        if isOngoing {
+            return gained > 0 ? "充电中 · +\(gained)%" : "充电中"
+        }
+        return gained > 0 ? "充电 +\(gained)%" : "充电中"
+    }
+}
+
+/// A connection between adjacent displayed buckets, including its charging state.
+public struct BatteryChartSegment: Identifiable, Equatable, Sendable {
+    public var id: Date { to.start }
+    public var from: BatteryHistoryBucket
+    public var to: BatteryHistoryBucket
+    public var series: Int
+    public var isCharging: Bool
+}
+
 public struct BatteryHistoryReport: Sendable {
+    public var charging: [Date: BatteryBucketCharge] = [:]
     public var buckets: [BatteryHistoryBucket] = []
     public var segments: [Date: Int] = [:]
     public var charges: [BatteryChargeEvent] = []
@@ -30,6 +56,27 @@ public struct BatteryHistoryReport: Sendable {
     public var duration: TimeInterval = 0
 
     public init() {}
+
+    /// Build connected runs for display. A rise into a charging bucket is
+    /// charging regardless of whether the device reported a charging flag.
+    public var chartSegments: [BatteryChartSegment] {
+        guard buckets.count > 1 else { return [] }
+        var result: [BatteryChartSegment] = []
+        var series = 0
+        for i in 1..<buckets.count {
+            let a = buckets[i - 1], b = buckets[i]
+            guard segments[a.start] == segments[b.start] else { continue }
+            let isCharging = charging[b.start] != nil
+            if let prev = result.last,
+               prev.to.start == a.start, prev.isCharging == isCharging {
+                // Same run.
+            } else {
+                series += 1
+            }
+            result.append(BatteryChartSegment(from: a, to: b, series: series, isCharging: isCharging))
+        }
+        return result
+    }
 
     public var averagePerDay: Double? {
         guard duration >= 10 * 60 else { return nil }
@@ -115,6 +162,26 @@ public enum BatteryHistoryAnalysis {
             low = baseline.percent
         }
 
+        func markCharging(_ sample: BatteryHistorySample, from: Int, gain: Int) {
+            let start = cache.start(sample.recordedAt)
+            if var info = report.charging[start] {
+                info.gained += max(0, gain)
+                info.toPercent = max(info.toPercent, sample.percent)
+                report.charging[start] = info
+            } else {
+                report.charging[start] = BatteryBucketCharge(
+                    gained: max(0, gain),
+                    fromPercent: from,
+                    toPercent: sample.percent,
+                    isOngoing: false
+                )
+            }
+        }
+
+        if let event = active, baseline == nil || baseline!.recordedAt >= period.start {
+            markCharging(sequence[0], from: event.fromPercent, gain: 0)
+        }
+
         func closeCharge() {
             guard let event = active else { return }
             report.charges.append(event)
@@ -146,6 +213,7 @@ public enum BatteryHistoryAnalysis {
                         && continuesRising(sequence, after: i, peak: event.toPercent)
 
                     if cur.isCharging || rising || plateau || minorDip {
+                        markCharging(cur, from: event.toPercent, gain: max(0, cur.percent - event.toPercent))
                         if rising || cur.isCharging || plateau {
                             event.end = cur.recordedAt
                         }
@@ -180,6 +248,7 @@ public enum BatteryHistoryAnalysis {
                         crossesGap: cur.recordedAt.timeIntervalSince(begin.recordedAt) > gapInterval,
                         isOngoing: false
                     )
+                    markCharging(cur, from: event.fromPercent, gain: event.gained)
                     active = event
                     low = event.toPercent
                     lastIncrease = cur.recordedAt
@@ -204,9 +273,9 @@ public enum BatteryHistoryAnalysis {
         }
 
         if var event = active {
-            // A single inferred rise at the end is retained as an inferred event,
-            // but only an explicit charging flag means charging is still ongoing.
-            event.isOngoing = period.endInclusive && (samples.last?.isCharging == true)
+            // An active charging event reaching the latest sample is ongoing,
+            // whether reported by the device or inferred from rising levels.
+            event.isOngoing = period.endInclusive
             active = event
             closeCharge()
         }
@@ -226,6 +295,10 @@ public enum BatteryHistoryAnalysis {
                 if abs(buckets[i].start.timeIntervalSince(expected)) > 1 { segment += 1 }
             }
             report.segments[buckets[i].start] = segment
+        }
+        if report.charges.last?.isOngoing == true, let last = samples.last {
+            let start = cache.start(last.recordedAt)
+            report.charging[start]?.isOngoing = true
         }
         report.buckets = buckets
         return report

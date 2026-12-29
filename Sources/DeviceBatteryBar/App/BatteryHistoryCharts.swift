@@ -93,11 +93,9 @@ struct BatteryHistoryCharts: View {
                         Label("\(data.size.label)末次读数", systemImage: "circle.fill")
                             .font(.caption)
                             .foregroundStyle(color)
-                        if !report.charges.isEmpty {
-                            Label("充电", systemImage: "bolt.fill")
-                                .font(.caption)
-                                .foregroundStyle(.green)
-                        }
+                        Label("充电", systemImage: "bolt.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
                     }
                     levelChart
                         .frame(height: 270)
@@ -109,6 +107,9 @@ struct BatteryHistoryCharts: View {
                         Label("\(data.size.label)耗电量", systemImage: "chart.bar.fill")
                             .font(.headline)
                         Spacer()
+                        Label("充电时段", systemImage: "bolt.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
                         Text("累计 \(report.consumed)%")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
@@ -120,38 +121,81 @@ struct BatteryHistoryCharts: View {
         }
     }
 
-    private var levelChart: some View {
-        Chart {
-            ForEach(report.charges) { event in
-                let marked = max(data.domainStart, min(event.end, data.domainEnd))
-                RuleMark(x: .value("充电", marked))
-                    .foregroundStyle(Color.green.opacity(0.35))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+    private struct ChartPoint: Identifiable {
+        let id: String
+        let date: Date
+        let percent: Int
+        let series: String
+        let isCharging: Bool
+    }
+
+    private var chartPoints: [ChartPoint] {
+        var points: [ChartPoint] = []
+        var previousSeries: Int?
+        for segment in report.chartSegments {
+            let series = "level-\(segment.series)"
+            if previousSeries != segment.series {
+                points.append(ChartPoint(
+                    id: "\(series)-\(segment.from.start.timeIntervalSince1970)",
+                    date: data.center(segment.from.start),
+                    percent: segment.from.percent,
+                    series: series,
+                    isCharging: segment.isCharging
+                ))
             }
+            points.append(ChartPoint(
+                id: "\(series)-\(segment.to.start.timeIntervalSince1970)",
+                date: data.center(segment.to.start),
+                percent: segment.to.percent,
+                series: series,
+                isCharging: segment.isCharging
+            ))
+            previousSeries = segment.series
+        }
+        return points
+    }
+
+    private var levelChart: some View {
+        let points = chartPoints
+        return Chart {
             ForEach(report.buckets) { bucket in
+                if report.charging[bucket.start] != nil {
+                    RectangleMark(
+                        xStart: .value("开始", bucket.start),
+                        xEnd: .value("结束", data.end(bucket.start)),
+                        yStart: .value("底部", 0),
+                        yEnd: .value("顶部", 100)
+                    )
+                    .foregroundStyle(Color.green.opacity(0.10))
+                }
+            }
+            ForEach(points) { point in
                 AreaMark(
-                    x: .value("时间", data.center(bucket.start)),
-                    y: .value("电量", bucket.percent),
-                    series: .value("分段", "level-\(report.segments[bucket.start] ?? 0)")
+                    x: .value("时间", point.date),
+                    y: .value("电量", point.percent),
+                    series: .value("分段", point.series),
+                    stacking: .unstacked
                 )
-                .foregroundStyle(color.opacity(0.12))
+                .foregroundStyle((point.isCharging ? Color.green : color).opacity(point.isCharging ? 0.22 : 0.12))
                 .interpolationMethod(.linear)
 
                 LineMark(
-                    x: .value("时间", data.center(bucket.start)),
-                    y: .value("电量", bucket.percent),
-                    series: .value("分段", "level-\(report.segments[bucket.start] ?? 0)")
+                    x: .value("时间", point.date),
+                    y: .value("电量", point.percent),
+                    series: .value("分段", point.series)
                 )
-                .foregroundStyle(color)
-                .lineStyle(StrokeStyle(lineWidth: 2))
+                .foregroundStyle(point.isCharging ? Color.green : color)
+                .lineStyle(StrokeStyle(lineWidth: point.isCharging ? 2.5 : 2))
                 .interpolationMethod(.linear)
 
+            }
+            ForEach(report.buckets) { bucket in
                 PointMark(
                     x: .value("时间", data.center(bucket.start)),
                     y: .value("电量", bucket.percent)
                 )
-                .foregroundStyle(color)
-                .symbolSize(hovered == bucket.start ? 80 : (report.buckets.count > 60 ? 12 : 25))
+                .foregroundStyle(report.charging[bucket.start] != nil ? Color.green : color)
+                .symbolSize(hovered == bucket.start ? 80 : (report.charging[bucket.start] != nil ? 40 : (report.buckets.count > 60 ? 12 : 25)))
             }
             if let hovered {
                 RuleMark(x: .value("选中", data.center(hovered)))
@@ -179,15 +223,34 @@ struct BatteryHistoryCharts: View {
         let maximum = max(5, report.buckets.map(\.consumed).max() ?? 0)
         return Chart {
             ForEach(report.buckets) { bucket in
+                if report.charging[bucket.start] != nil {
+                    RectangleMark(
+                        xStart: .value("开始", bucket.start),
+                        xEnd: .value("结束", data.end(bucket.start)),
+                        yStart: .value("底部", 0),
+                        yEnd: .value("顶部", maximum)
+                    )
+                    .foregroundStyle(Color.green.opacity(0.12))
+                    RuleMark(
+                        xStart: .value("开始", bucket.start),
+                        xEnd: .value("结束", data.end(bucket.start)),
+                        y: .value("充电标记", Double(maximum) * 0.025)
+                    )
+                    .foregroundStyle(Color.green)
+                    .lineStyle(StrokeStyle(lineWidth: 4))
+                }
+            }
+            ForEach(report.buckets) { bucket in
                 let end = data.end(bucket.start)
                 let inset = end.timeIntervalSince(bucket.start) * 0.12
+                let isCharging = report.charging[bucket.start] != nil
                 RectangleMark(
                     xStart: .value("开始", bucket.start.addingTimeInterval(inset)),
                     xEnd: .value("结束", end.addingTimeInterval(-inset)),
                     yStart: .value("耗电", 0),
                     yEnd: .value("耗电", bucket.consumed)
                 )
-                .foregroundStyle(color.opacity(hovered == nil || hovered == bucket.start ? 0.8 : 0.35))
+                .foregroundStyle((isCharging ? Color.green : color).opacity(hovered == nil || hovered == bucket.start ? 0.8 : 0.35))
                 .cornerRadius(2)
             }
             if let hovered {
@@ -252,7 +315,7 @@ struct BatteryHistoryCharts: View {
                 if let hovered, let anchor = proxy.plotFrame {
                     let frame = geometry[anchor]
                     let width: CGFloat = 238
-                    let height: CGFloat = selected == nil ? 66 : 126
+                    let height: CGFloat = selected.map { report.charging[$0.start] != nil ? 148 : 126 } ?? 66
                     let x = frame.minX + (proxy.position(forX: data.center(hovered)) ?? 0)
                     let leftLimit = frame.minX
                     let rightLimit = max(leftLimit, frame.maxX - width)
@@ -271,7 +334,7 @@ struct BatteryHistoryCharts: View {
                                     Text("电量").font(.caption2).foregroundStyle(.secondary)
                                     Text("\(bucket.percent)%")
                                         .font(.system(size: 21, weight: .bold, design: .rounded))
-                                        .foregroundStyle(color)
+                                        .foregroundStyle(report.charging[bucket.start] != nil ? Color.green : color)
                                 }
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text("本时段耗电").font(.caption2).foregroundStyle(.secondary)
@@ -281,6 +344,11 @@ struct BatteryHistoryCharts: View {
                             }
                             Text("采样时间：" + HistoryFormat.date(bucket.recordedAt, "yyyy-MM-dd HH:mm:ss"))
                                 .font(.caption2)
+                            if let charge = report.charging[bucket.start] {
+                                Label(charge.label, systemImage: "bolt.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.green)
+                            }
                             Text("最低 \(bucket.minimum)% · 最高 \(bucket.maximum)% · \(bucket.sampleCount) 次记录")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -292,7 +360,7 @@ struct BatteryHistoryCharts: View {
                     .padding(10)
                     .frame(width: width, alignment: .leading)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(color.opacity(0.4)))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder((selected.flatMap { report.charging[$0.start] } != nil ? Color.green : color).opacity(0.4)))
                     .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
                     .offset(x: adjustedLeft, y: tooltipTop(frame: frame, height: height, consumption: consumption))
                     .allowsHitTesting(false)
