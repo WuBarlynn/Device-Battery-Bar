@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import DeviceBatteryCore
 
 /// Renders the overlapping gap-ring status icon as a colored (non-template) NSImage.
 /// Inner ring = mouse (Logitech), outer ring = keyboard (NuPhy).

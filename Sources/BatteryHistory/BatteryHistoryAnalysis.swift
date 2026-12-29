@@ -111,9 +111,11 @@ public enum BatteryHistoryAnalysis {
         baseline: BatteryHistorySample? = nil,
         period: BatteryHistoryPeriod,
         size: BatteryHistoryBucketSize,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        alreadySorted: Bool = false
     ) -> BatteryHistoryReport {
-        let samples = sorted(input.filter { period.contains($0.recordedAt) })
+        let filtered = input.filter { period.contains($0.recordedAt) }
+        let samples = (alreadySorted && isSorted(filtered)) ? filtered : sorted(filtered)
         var report = BatteryHistoryReport()
         guard !samples.isEmpty else { return report }
 
@@ -302,6 +304,17 @@ public enum BatteryHistoryAnalysis {
         }
         report.buckets = buckets
         return report
+    }
+
+    public static func isSorted(_ samples: [BatteryHistorySample]) -> Bool {
+        guard samples.count > 1 else { return true }
+        for i in 1..<samples.count {
+            let prev = samples[i - 1]
+            let cur = samples[i]
+            if cur.recordedAt < prev.recordedAt { return false }
+            if cur.recordedAt == prev.recordedAt && cur.id < prev.id { return false }
+        }
+        return true
     }
 
     private static func sorted(_ samples: [BatteryHistorySample]) -> [BatteryHistorySample] {

@@ -1,6 +1,7 @@
 import Foundation
+import DeviceBatteryCore
 
-/// UserDefaults keys for push settings. Mirrored by `@AppStorage` in SettingsView.
+/// UserDefaults keys for push settings. Secrets live in the Keychain after migration.
 enum PushKeys {
     static let barkEnabled = "push.barkEnabled"
     static let barkServerURL = "push.barkServerURL"
@@ -14,45 +15,76 @@ enum PushKeys {
     static let fullBatteryEnabled = "push.fullBatteryEnabled"
 }
 
+protocol PushTransport: Sendable {
+    func send(_ request: URLRequest) async -> (Data?, URLResponse?, Error?)
+}
+
+struct URLSessionPushTransport: PushTransport {
+    let session: URLSession
+
+    func send(_ request: URLRequest) async -> (Data?, URLResponse?, Error?) {
+        await withCheckedContinuation { continuation in
+            session.dataTask(with: request) { data, response, error in
+                continuation.resume(returning: (data, response, error))
+            }.resume()
+        }
+    }
+}
+
 /// Sends push notifications to external Bark and Gotify servers for battery events.
-final class PushNotificationService {
+final class PushNotificationService: @unchecked Sendable {
     private let defaults = UserDefaults.standard
-    private let session: URLSession
+    private let secrets: SecretStoring
+    private let transport: PushTransport
 
-    init() {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
-        session = URLSession(configuration: config)
+    init(
+        secrets: SecretStoring = KeychainSecretStore(),
+        transport: PushTransport? = nil
+    ) {
+        self.secrets = secrets
+        if let transport {
+            self.transport = transport
+        } else {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 15
+            config.timeoutIntervalForResource = 30
+            self.transport = URLSessionPushTransport(session: URLSession(configuration: config))
+        }
+        _ = CredentialMigrator.migrate(defaults: defaults, store: secrets)
     }
 
-    // MARK: - Settings accessors
-
-    private var barkEnabled: Bool { defaults.bool(forKey: PushKeys.barkEnabled) }
-    private var barkServerURL: String {
-        defaults.string(forKey: PushKeys.barkServerURL) ?? "https://api.day.app"
-    }
-    private var barkDeviceKey: String { defaults.string(forKey: PushKeys.barkDeviceKey) ?? "" }
-    private var barkIconURL: String { defaults.string(forKey: PushKeys.barkIconURL) ?? "" }
-    private var gotifyEnabled: Bool { defaults.bool(forKey: PushKeys.gotifyEnabled) }
-    private var gotifyServerURL: String { defaults.string(forKey: PushKeys.gotifyServerURL) ?? "" }
-    private var gotifyAppToken: String { defaults.string(forKey: PushKeys.gotifyAppToken) ?? "" }
-    private var gotifyPriority: Int {
-        let value = defaults.integer(forKey: PushKeys.gotifyPriority)
-        return value == 0 ? 5 : value
-    }
-    private var lowBatteryEnabled: Bool {
+    var barkEnabled: Bool { defaults.bool(forKey: PushKeys.barkEnabled) }
+    var gotifyEnabled: Bool { defaults.bool(forKey: PushKeys.gotifyEnabled) }
+    var lowBatteryEnabled: Bool {
         defaults.object(forKey: PushKeys.lowBatteryEnabled) == nil
             ? true
             : defaults.bool(forKey: PushKeys.lowBatteryEnabled)
     }
-    private var fullBatteryEnabled: Bool {
+    var fullBatteryEnabled: Bool {
         defaults.object(forKey: PushKeys.fullBatteryEnabled) == nil
             ? true
             : defaults.bool(forKey: PushKeys.fullBatteryEnabled)
     }
 
-    // MARK: - Event triggers
+    private var barkServerURL: String {
+        defaults.string(forKey: PushKeys.barkServerURL) ?? "https://api.day.app"
+    }
+    private var barkDeviceKey: String {
+        (try? secrets.read(account: CredentialAccount.barkDeviceKey.rawValue))
+            ?? defaults.string(forKey: PushKeys.barkDeviceKey)
+            ?? ""
+    }
+    private var barkIconURL: String { defaults.string(forKey: PushKeys.barkIconURL) ?? "" }
+    private var gotifyServerURL: String { defaults.string(forKey: PushKeys.gotifyServerURL) ?? "" }
+    private var gotifyAppToken: String {
+        (try? secrets.read(account: CredentialAccount.gotifyAppToken.rawValue))
+            ?? defaults.string(forKey: PushKeys.gotifyAppToken)
+            ?? ""
+    }
+    private var gotifyPriority: Int {
+        let value = defaults.integer(forKey: PushKeys.gotifyPriority)
+        return value == 0 ? 5 : value
+    }
 
     func sendLowBattery(name: String, percent: Int) {
         guard lowBatteryEnabled else { return }
@@ -70,8 +102,6 @@ final class PushNotificationService {
         if gotifyEnabled { sendGotify(title: title, body: body) }
     }
 
-    // MARK: - Test
-
     func sendTestBark(completion: ((Bool, String?) -> Void)? = nil) {
         sendBark(title: "Device Battery Bar 测试", body: "这是一条 Bark 测试推送", completion: completion)
     }
@@ -80,9 +110,7 @@ final class PushNotificationService {
         sendGotify(title: "Device Battery Bar 测试", body: "这是一条 Gotify 测试推送", completion: completion)
     }
 
-    // MARK: - Bark
-
-    private func sendBark(title: String, body: String, completion: ((Bool, String?) -> Void)? = nil) {
+    func sendBark(title: String, body: String, completion: ((Bool, String?) -> Void)? = nil) {
         let serverURL = barkServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let deviceKey = barkDeviceKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !serverURL.isEmpty, !deviceKey.isEmpty else {
@@ -115,22 +143,10 @@ final class PushNotificationService {
             completion?(false, error.localizedDescription)
             return
         }
-
-        session.dataTask(with: request) { _, response, error in
-            if let error = error {
-                completion?(false, error.localizedDescription)
-            } else if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-                completion?(true, nil)
-            } else {
-                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-                completion?(false, "HTTP \(code)")
-            }
-        }.resume()
+        perform(request, completion: completion)
     }
 
-    // MARK: - Gotify
-
-    private func sendGotify(title: String, body: String, completion: ((Bool, String?) -> Void)? = nil) {
+    func sendGotify(title: String, body: String, completion: ((Bool, String?) -> Void)? = nil) {
         let serverURL = gotifyServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let appToken = gotifyAppToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !serverURL.isEmpty, !appToken.isEmpty else {
@@ -161,8 +177,12 @@ final class PushNotificationService {
             completion?(false, error.localizedDescription)
             return
         }
+        perform(request, completion: completion)
+    }
 
-        session.dataTask(with: request) { _, response, error in
+    private func perform(_ request: URLRequest, completion: ((Bool, String?) -> Void)?) {
+        Task {
+            let (_, response, error) = await transport.send(request)
             if let error = error {
                 completion?(false, error.localizedDescription)
             } else if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
@@ -171,6 +191,6 @@ final class PushNotificationService {
                 let code = (response as? HTTPURLResponse)?.statusCode ?? -1
                 completion?(false, "HTTP \(code)")
             }
-        }.resume()
+        }
     }
 }

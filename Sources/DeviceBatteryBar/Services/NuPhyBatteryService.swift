@@ -1,6 +1,6 @@
 import Foundation
 import CoreBluetooth
-import IOKit
+import DeviceBatteryCore
 
 /// Reads NuPhy Node75 LP state.
 ///
@@ -31,134 +31,109 @@ final class NuPhyBatteryService: NSObject, CBCentralManagerDelegate, CBPeriphera
     private var peripheral: CBPeripheral?
     private var batteryChar: CBCharacteristic?
     private var peripheralName: String?
-    private var pending: CheckedContinuation<Int?, Never>?
+    private var peripheralIdentity: String?
+    private var waiters: [CheckedContinuation<KeyboardBASSnapshot, Never>] = []
     private var generation = 0
+    private var activeGeneration = 0
     private var retriesLeft = 0
     private var notifyRequested = false
     private var pushedPercent: Int?
     private var pushedAt: Date?
+    private var pushedSampleID: String?
+    private var connected = false
 
-    /// A pushed (notification) value younger than this is trusted without
-    /// issuing another GATT read.
-    private static let pushedValueMaxAge: TimeInterval = 120
+    func read() async -> KeyboardReadResult {
+        let bluetooth = await readBASSnapshot()
+        // USB is enumerated even when Bluetooth succeeded so a later disconnect
+        // can fall back without a second policy path. Display still prefers BAS.
+        let usb = USBEnumeration.liveMode()
+        return KeyboardReadResult(bluetooth: bluetooth, usbMode: usb)
+    }
 
-    func read() async -> DeviceState {
-        // 1. Bluetooth BAS (preferred when connected — don't let a still-plugged
-        //    dongle override a Bluetooth battery reading).
-        if let pct = await readBASBattery() {
-            return DeviceState(
-                kind: .keyboard,
-                name: peripheralName ?? "NuPhy Node75 LP",
-                percent: pct,
-                isCharging: false,
-                isPresent: true,
-                connectionLabel: "蓝牙",
-                statusText: nil,
-                warning: nil
-            )
-        }
-
-        // 2. USB presence (read-only enumeration).
-        switch Self.usbMode() {
-        case .normal:
-            return DeviceState(
-                kind: .keyboard,
-                name: "NuPhy Node75 LP",
-                percent: nil,
-                isCharging: false,
-                isPresent: true,
-                connectionLabel: "2.4G（仅在线）",
-                statusText: "电量未知",
-                warning: nil
-            )
-        case .wired:
-            return DeviceState(
-                kind: .keyboard,
-                name: "NuPhy Node75 LP",
-                percent: nil,
-                isCharging: false,
-                isPresent: true,
-                connectionLabel: "有线",
-                statusText: "电量未知",
-                warning: nil
-            )
-        case .upgrader:
-            return DeviceState(
-                kind: .keyboard,
-                name: "NuPhy Node75 LP",
-                percent: nil,
-                isCharging: false,
-                isPresent: true,
-                connectionLabel: "2.4G",
-                statusText: nil,
-                warning: "升级模式，请拔插接收器"
-            )
-        case nil:
-            return .absent(kind: .keyboard, name: "NuPhy Node75 LP")
-        }
+    static func usbMode() -> NuPhyUSBMode? {
+        USBEnumeration.liveMode()
     }
 
     // MARK: - CoreBluetooth BAS
 
-    /// Valid battery percentages. 0 (and >100) are gauge artefacts: re-read once,
-    /// then report "unknown" so the caller can keep the last good value.
-    private static func isValid(_ raw: Int) -> Bool { (1...100).contains(raw) }
-
-    private func readBASBattery(timeout: TimeInterval = 6) async -> Int? {
-        // The keyboard just pushed a fresh value — no reason to poll it.
-        if let pushed = pushedPercent, let at = pushedAt,
-           Date().timeIntervalSince(at) < Self.pushedValueMaxAge {
-            return pushed
-        }
-        return await withCheckedContinuation { (cont: CheckedContinuation<Int?, Never>) in
+    private func readBASSnapshot(timeout: TimeInterval = 6) async -> KeyboardBASSnapshot {
+        await withCheckedContinuation { (cont: CheckedContinuation<KeyboardBASSnapshot, Never>) in
             queue.async { [weak self] in
                 self?.begin(cont, timeout: timeout)
             }
         }
     }
 
-    private func begin(_ cont: CheckedContinuation<Int?, Never>, timeout: TimeInterval) {
-        // A manual refresh can race the timer; answer it from cache instead of
-        // queueing a second GATT read.
-        if pending != nil {
-            cont.resume(returning: pushedPercent)
+    private func currentSnapshot(isCache: Bool, readFailed: Bool) -> KeyboardBASSnapshot {
+        KeyboardBASSnapshot(
+            identity: peripheralIdentity,
+            name: peripheralName,
+            percent: pushedPercent,
+            sampledAt: pushedAt,
+            sampleID: pushedSampleID,
+            isCache: isCache,
+            isConnected: connected && peripheral?.state == .connected,
+            readFailed: readFailed
+        )
+    }
+
+    private func begin(_ cont: CheckedContinuation<KeyboardBASSnapshot, Never>, timeout: TimeInterval) {
+        if !waiters.isEmpty {
+            waiters.append(cont)
             return
         }
-        pending = cont
+
+        if pushedPercent != nil, let at = pushedAt,
+           Date().timeIntervalSince(at) < KeyboardReadingPolicy.cacheMaxAge,
+           connected, peripheral?.state == .connected {
+            cont.resume(returning: currentSnapshot(isCache: true, readFailed: false))
+            return
+        }
+
+        waiters.append(cont)
         generation &+= 1
-        let gen = generation
+        activeGeneration = generation
         retriesLeft = 1
         notifyRequested = false
+        let gen = activeGeneration
 
         queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
-            guard let self, self.generation == gen else { return }
-            self.finish(nil)
+            guard let self, self.activeGeneration == gen else { return }
+            self.finish(self.currentSnapshot(isCache: false, readFailed: true))
         }
 
         if central == nil {
             central = CBCentralManager(delegate: self, queue: queue)
-            return // wait for centralManagerDidUpdateState
+            return
         }
         centralManagerDidUpdateState(central!)
     }
 
-    private func finish(_ percent: Int?) {
-        guard let cont = pending else { return }
-        pending = nil
-        generation &+= 1 // invalidate the timeout for this attempt
-        cont.resume(returning: percent)
+    private func finish(_ snapshot: KeyboardBASSnapshot) {
+        guard !waiters.isEmpty else { return }
+        let pending = waiters
+        waiters.removeAll()
+        activeGeneration &+= 1
+        for waiter in pending {
+            waiter.resume(returning: snapshot)
+        }
+    }
+
+    private func belongsToActivePeripheral(_ candidate: CBPeripheral) -> Bool {
+        guard let peripheral else { return false }
+        return candidate.identifier == peripheral.identifier
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        guard pending != nil else { return }
+        guard !waiters.isEmpty else { return }
         guard central.state == .poweredOn else {
-            finish(nil)
+            connected = false
+            finish(KeyboardBASSnapshot(isConnected: false, readFailed: true))
             return
         }
 
-        // Re-use the live link if we already have one: no re-discovery, no
-        // reconnect, just one ATT read on the existing connection.
         if let p = peripheral, p.state == .connected {
+            connected = true
             if let ch = batteryChar {
                 p.readValue(for: ch)
             } else {
@@ -174,62 +149,87 @@ final class NuPhyBatteryService: NSObject, CBCentralManagerDelegate, CBPeriphera
             ?? found.first { ($0.name ?? "").localizedCaseInsensitiveContains("NuPhy") }
 
         guard let p = target else {
-            finish(nil)
+            connected = false
+            finish(KeyboardBASSnapshot(isConnected: false, readFailed: true))
             return
         }
+
+        if let previous = peripheral, previous.identifier != p.identifier {
+            pushedPercent = nil
+            pushedAt = nil
+            pushedSampleID = nil
+            batteryChar = nil
+        }
+
         peripheralName = p.name
+        peripheralIdentity = p.identifier.uuidString
         peripheral = p
         p.delegate = self
         if p.state == .connected {
+            connected = true
             p.discoverServices([battery])
         } else {
-            // Paid at most once per app run / per real disconnect: the manager and
-            // the link both stay alive afterwards.
+            connected = false
             central.connect(p, options: nil)
         }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard belongsToActivePeripheral(peripheral) else { return }
+        connected = true
         peripheral.discoverServices([CBUUID(string: "180F")])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard belongsToActivePeripheral(peripheral) else { return }
         self.peripheral = nil
         self.batteryChar = nil
-        finish(nil)
+        connected = false
+        pushedPercent = nil
+        pushedAt = nil
+        pushedSampleID = nil
+        finish(KeyboardBASSnapshot(isConnected: false, readFailed: true))
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard belongsToActivePeripheral(peripheral) else { return }
         self.peripheral = nil
         self.batteryChar = nil
         notifyRequested = false
         pushedPercent = nil
         pushedAt = nil
-        finish(nil)
+        pushedSampleID = nil
+        connected = false
+        finish(KeyboardBASSnapshot(
+            identity: peripheral.identifier.uuidString,
+            name: peripheral.name,
+            isConnected: false,
+            readFailed: true
+        ))
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        if error != nil { finish(nil); return }
+        guard belongsToActivePeripheral(peripheral) else { return }
+        if error != nil { finish(currentSnapshot(isCache: false, readFailed: true)); return }
         guard let bat = peripheral.services?.first(where: { $0.uuid == CBUUID(string: "180F") }) else {
             if peripheral.services == nil || peripheral.services?.isEmpty == true {
                 peripheral.discoverServices(nil)
                 return
             }
-            finish(nil)
+            finish(currentSnapshot(isCache: false, readFailed: true))
             return
         }
         peripheral.discoverCharacteristics([CBUUID(string: "2A19")], for: bat)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        if error != nil { finish(nil); return }
+        guard belongsToActivePeripheral(peripheral) else { return }
+        if error != nil { finish(currentSnapshot(isCache: false, readFailed: true)); return }
         guard let ch = service.characteristics?.first(where: { $0.uuid == CBUUID(string: "2A19") }) else {
-            finish(nil)
+            finish(currentSnapshot(isCache: false, readFailed: true))
             return
         }
         batteryChar = ch
-        // Ask the keyboard to push changes (keyboards that don't support the CCCD
-        // just answer with an error, which we ignore).
         if !notifyRequested && ch.properties.contains(.notify) {
             notifyRequested = true
             peripheral.setNotifyValue(true, for: ch)
@@ -238,78 +238,53 @@ final class NuPhyBatteryService: NSObject, CBCentralManagerDelegate, CBPeriphera
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard belongsToActivePeripheral(peripheral) else { return }
         let raw = characteristic.value?.first.map(Int.init)
+        let gen = activeGeneration
 
-        // No poll in flight: this came from a notification. Cache it.
-        if pending == nil {
-            if let raw, Self.isValid(raw) {
-                pushedPercent = raw
-                pushedAt = Date()
+        if waiters.isEmpty {
+            if let raw, KeyboardReadingPolicy.isValidPercent(raw) {
+                recordPush(raw)
             }
             return
         }
 
         if error != nil {
-            finish(nil)
+            finish(currentSnapshot(isCache: false, readFailed: true))
             return
         }
         guard let raw else {
-            finish(nil)
+            finish(currentSnapshot(isCache: false, readFailed: true))
             return
         }
-        guard Self.isValid(raw) else {
-            // Gauge not ready (typically right after a fresh connection): retry
-            // once before giving up.
+        guard KeyboardReadingPolicy.isValidPercent(raw) else {
             if retriesLeft > 0 {
                 retriesLeft -= 1
                 let ch = characteristic
-                queue.asyncAfter(deadline: .now() + 0.5) {
+                queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    guard let self, self.activeGeneration == gen, self.belongsToActivePeripheral(peripheral) else { return }
                     peripheral.readValue(for: ch)
                 }
                 return
             }
-            finish(nil)
+            finish(currentSnapshot(isCache: false, readFailed: true))
             return
         }
+        recordPush(raw)
+        finish(currentSnapshot(isCache: false, readFailed: false))
+    }
+
+    private func recordPush(_ raw: Int) {
+        let at = Date()
         pushedPercent = raw
-        pushedAt = Date()
-        finish(raw)
-    }
-
-    // MARK: - USB enumeration (read-only)
-
-    enum NuPhyUSBMode {
-        case normal     // 0x2620  2.4G dongle
-        case wired      // 0x1030  wired
-        case upgrader   // 0x1020  upgrader mode (danger)
-    }
-
-    static func usbMode() -> NuPhyUSBMode? {
-        var pids = Set<Int>()
-        var iterator: io_iterator_t = 0
-        let matching = IOServiceMatching("IOUSBHostDevice")
-        let kr = IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator)
-        guard kr == KERN_SUCCESS else { return nil }
-        defer { IOObjectRelease(iterator) }
-
-        var service = IOIteratorNext(iterator)
-        while service != 0 {
-            defer { IOObjectRelease(service) }
-            if let vidNum = IORegistryEntryCreateCFProperty(service, "idVendor" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber,
-               let pidNum = IORegistryEntryCreateCFProperty(service, "idProduct" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber,
-               vidNum.intValue == 0x19F5 {
-                pids.insert(pidNum.intValue)
-            }
-            service = IOIteratorNext(iterator)
-        }
-
-        if pids.contains(0x2620) { return .normal }
-        if pids.contains(0x1030) { return .wired }
-        if pids.contains(0x1020) { return .upgrader }
-        return nil
+        pushedAt = at
+        pushedSampleID = KeyboardReadingPolicy.makeSampleID(
+            identity: peripheralIdentity,
+            percent: raw,
+            sampledAt: at
+        )
+        connected = true
     }
 }
 
-// All mutable state is confined to the serial `queue`, so the class is safe to
-// cross concurrency domains.
 extension NuPhyBatteryService: @unchecked Sendable {}

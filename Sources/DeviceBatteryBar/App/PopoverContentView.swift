@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import DeviceBatteryCore
 
 struct PopoverContentView: View {
     @EnvironmentObject private var monitor: BatteryMonitor
@@ -32,9 +33,10 @@ struct PopoverContentView: View {
             Divider()
 
             HStack {
-                Button("刷新") {
+                Button(monitor.isRefreshing ? "刷新中…" : "刷新") {
                     Task { await monitor.refresh() }
                 }
+                .disabled(monitor.isRefreshing)
                 .keyboardShortcut("r", modifiers: .command)
                 Button("电量历史") { openHistoryWindow() }
                 Button("设置…") { openSettingsWindow() }

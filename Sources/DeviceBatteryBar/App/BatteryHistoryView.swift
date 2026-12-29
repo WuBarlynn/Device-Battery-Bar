@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 import BatteryHistory
+import DeviceBatteryCore
 
 private struct HistoryPosition: Equatable {
     var end: Date?
@@ -24,6 +25,8 @@ struct BatteryHistoryView: View {
     @State private var hovered: Date?
     @State private var detailPage = 0
     @State private var showAllCharges = false
+    @State private var loadGeneration = 0
+    @State private var cachedClosedReport: (kind: DeviceKind, period: BatteryHistoryPeriod, report: BatteryHistoryReport)?
 
     private let calendar = Calendar.current
 
@@ -49,6 +52,16 @@ struct BatteryHistoryView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let historyError = monitor.historyError {
+                        Label(historyError, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if monitor.historyRecovered {
+                        Label("电量历史已恢复写入", systemImage: "checkmark.circle")
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 14)
+                    }
                     if let errorMessage {
                         Label(errorMessage, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
@@ -279,12 +292,22 @@ struct BatteryHistoryView: View {
     private var summaryCards: some View {
         let displayed = isCurrent ? (latest ?? report.last) : report.last
         let rate = report.averagePerDay
+        let liveState = kind == .mouse ? monitor.snapshot.mouse : monitor.snapshot.keyboard
+        let liveCharging = isCurrent && HistoryPresentation.showsLiveCharging(
+            lastSampleAt: displayed?.recordedAt,
+            lastSampleCharging: displayed?.isCharging ?? false,
+            inferredOngoing: report.charges.last?.isOngoing == true,
+            deviceCurrentlyCharging: liveState.isCharging,
+            devicePresent: liveState.isPresent,
+            now: Date()
+        )
         let remaining: String = {
             guard let displayed else { return "—" }
-            let inferredOngoing = report.last?.recordedAt == displayed.recordedAt
-                && report.charges.last?.isOngoing == true
-            if displayed.isCharging || inferredOngoing { return "充电中" }
-            return report.remainingDays(for: displayed.percent).map(HistoryFormat.days) ?? "数据不足"
+            return HistoryPresentation.remainingLabel(
+                report: report,
+                percent: displayed.percent,
+                liveCharging: liveCharging
+            )
         }()
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
             SummaryCard(
@@ -367,7 +390,11 @@ struct BatteryHistoryView: View {
                                     HStack(spacing: 8) {
                                         Text(event.isInferred ? "根据电量上升识别" : "设备报告充电")
                                         if event.crossesGap { Text("期间有记录中断，时间为推断") }
-                                        if event.isOngoing { Text("仍在充电").foregroundStyle(.green) }
+                                        if event.isOngoing && liveChargingForEvents {
+                                            Text("仍在充电").foregroundStyle(.green)
+                                        } else if event.isOngoing {
+                                            Text("历史充电事件")
+                                        }
                                     }
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -476,33 +503,65 @@ struct BatteryHistoryView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    private var liveChargingForEvents: Bool {
+        let displayed = latest ?? report.last
+        let liveState = kind == .mouse ? monitor.snapshot.mouse : monitor.snapshot.keyboard
+        return isCurrent && HistoryPresentation.showsLiveCharging(
+            lastSampleAt: displayed?.recordedAt,
+            lastSampleCharging: displayed?.isCharging ?? false,
+            inferredOngoing: report.charges.last?.isOngoing == true,
+            deviceCurrentlyCharging: liveState.isCharging,
+            devicePresent: liveState.isPresent,
+            now: Date()
+        )
+    }
+
     private func reload() {
-        do {
-            let now = Date()
-            let info = try monitor.historyOverview()
-            let selected: BatteryHistoryPeriod
-            let bucketSize: BatteryHistoryBucketSize
-            if let month {
-                selected = .month(month, now: now, calendar: calendar)
-                bucketSize = .day
-            } else {
-                selected = .make(range: range, historicalEnd: historicalEnd, now: now,
-                                 earliest: info.earliest, calendar: calendar)
-                bucketSize = range.bucketSize(from: selected.start, to: selected.end)
+        loadGeneration += 1
+        let generation = loadGeneration
+        let requestedKind = kind
+        Task {
+            do {
+                let now = Date()
+                let info = try await monitor.historyOverview()
+                let selected: BatteryHistoryPeriod
+                let bucketSize: BatteryHistoryBucketSize
+                if let month {
+                    selected = .month(month, now: now, calendar: calendar)
+                    bucketSize = .day
+                } else {
+                    selected = .make(range: range, historicalEnd: historicalEnd, now: now,
+                                     earliest: info.earliest, calendar: calendar)
+                    bucketSize = range.bucketSize(from: selected.start, to: selected.end)
+                }
+
+                let newReport: BatteryHistoryReport
+                if !selected.endInclusive,
+                   let cached = cachedClosedReport,
+                   cached.kind == requestedKind,
+                   cached.period == selected {
+                    newReport = cached.report
+                } else {
+                    newReport = try await monitor.historyReport(kind: requestedKind, period: selected, size: bucketSize)
+                }
+                let newLatest = try await monitor.latestHistory(kind: requestedKind)
+                guard generation == loadGeneration else { return }
+                overview = info
+                period = selected
+                size = bucketSize
+                report = newReport
+                latest = newLatest
+                errorMessage = nil
+                if !selected.endInclusive {
+                    cachedClosedReport = (requestedKind, selected, newReport)
+                }
+                if let hovered, !newReport.buckets.contains(where: { $0.start == hovered }) {
+                    self.hovered = nil
+                }
+            } catch {
+                guard generation == loadGeneration else { return }
+                errorMessage = "无法读取电量历史：\(error)"
             }
-            let newReport = try monitor.historyReport(kind: kind, period: selected, size: bucketSize)
-            let newLatest = try monitor.latestHistory(kind: kind)
-            overview = info
-            period = selected
-            size = bucketSize
-            report = newReport
-            latest = newLatest
-            errorMessage = nil
-            if let hovered, !newReport.buckets.contains(where: { $0.start == hovered }) {
-                self.hovered = nil
-            }
-        } catch {
-            errorMessage = "无法读取电量历史：\(error)"
         }
     }
 
@@ -513,11 +572,13 @@ struct BatteryHistoryView: View {
         panel.canCreateDirectories = true
         panel.allowedContentTypes = [UTType(filenameExtension: "sqlite") ?? .data]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try monitor.backupHistory(to: url)
-            backupMessage = "已备份全部电量历史到：\n\(url.path)"
-        } catch {
-            backupMessage = "备份失败：\(error)"
+        Task {
+            do {
+                try await monitor.backupHistory(to: url)
+                backupMessage = "已备份全部电量历史到：\n\(url.path)"
+            } catch {
+                backupMessage = "备份失败：\(error)"
+            }
         }
     }
 }

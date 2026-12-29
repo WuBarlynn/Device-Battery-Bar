@@ -11,19 +11,20 @@ for reference only (they are not part of the build).
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
-![Version](https://img.shields.io/badge/version-1.5.1-blue)
+![Version](https://img.shields.io/badge/version-1.6.0-blue)
 
 ## Features
 
 - Overlapping **gap rings** in the menu bar: inner = mouse, outer = keyboard.
-  - Blue = normal · Green = charging / full · Red = ≤ 20% · Gray = unknown (empty ring + `?`)
+  - Blue = normal (≥ 50%) · Yellow = 21%–49% and not charging · Green = charging / full · Red = ≤ 20% (red wins over charging) · Gray = unknown (empty ring + `?`)
   - Each ring fills clockwise from 12 o'clock, with a gray track underneath the gap.
 - Click the icon for a popover with per-device name, battery percentage, and connection type
   (e.g. `OpenLogi / Logi Bolt`, `蓝牙`, `2.4G（仅在线）`, `有线`, `无设备`).
 - Local low-battery and full (100%) notifications — debounced and toggleable.
-  The keyboard uses a two-stage rule: it must first drop below **30%** (armed), and only then
-  notify at **≤ 20%**; it re-arms only after recovering to 30%+, so a keyboard hovering at
-  18–20% does not buzz on every poll. The mouse keeps the single ≤ 20% crossing rule.
+  The keyboard uses a two-stage rule: it must first enter the **21%–29%** observation band, and only then
+  notify at **≤ 20%**. A direct drop from 30%+ or a cold start already at ≤ 20% waits for the next
+  independent reading to confirm. It re-arms only after recovering to 30%+. The mouse notifies on a
+  crossing from above 20% to ≤ 20%; a cold start already low also waits for confirmation.
 - If the Logitech read fails, the inner ring clears and the popover shows 「读取失败」 with the
   reason, instead of a stale percentage.
 - **Bark** and **Gotify** push notifications for low/full battery events, with per-event toggles.
@@ -80,15 +81,18 @@ Open Settings and configure:
 
 - **Bark**: enable, server URL (default `https://api.day.app`), device key, optional icon URL.
 - **Gotify**: enable, server URL, app token, priority (1–10).
+- Device keys and tokens are stored in the Keychain. Existing values in preferences are migrated
+  only after a successful write and matching read-back.
 - Toggle "low battery" / "full battery" pushes independently, then use **Send test** to verify.
 
 ## Building a release
 
 ```bash
 ./Scripts/build_app.sh
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
 hdiutil create -volname "Device Battery Bar" \
   -srcfolder "build/Device Battery Bar.app" \
-  -ov -format UDZO DeviceBatteryBar-1.1.0.dmg
+  -ov -format UDZO "DeviceBatteryBar-${VERSION}.dmg"
 ```
 
 The release build is ad-hoc signed and **not notarized**. On first open, right-click the app and choose
@@ -109,16 +113,15 @@ menubar-battery/
 │   │   ├── BatteryHistoryView.swift    # history window and statistics
 │   │   ├── BatteryHistoryCharts.swift  # battery and consumption charts
 │   │   └── SettingsView.swift          # launch-at-login / notifications / push
-│   ├── Services/
-│   │   ├── LogitechBatteryService.swift
-│   │   ├── NuPhyBatteryService.swift
-│   │   ├── BatteryMonitor.swift        # poll loop, keeps last good reading
-│   │   ├── NotificationService.swift   # local notifications
-│   │   └── PushNotificationService.swift  # Bark + Gotify
-│   └── Models/
-│       └── DeviceBatteryState.swift    # state types + LowBatteryGate
+│   └── Services/
+│       ├── NuPhyBatteryService.swift
+│       ├── BatteryMonitor.swift        # poll loop, keeps last good reading
+│       ├── NotificationService.swift   # local notifications
+│       └── PushNotificationService.swift  # Bark + Gotify
+├── Sources/DeviceBatteryCore/          # reading policy, alerts, process runner, credentials
 ├── Sources/BatteryHistory/             # SQLite store, filtering, aggregation, and consumption analysis (library)
 ├── Tests/BatteryHistoryTests/
+├── Tests/DeviceBatteryCoreTests/
 ├── Resources/                          # Info.plist, AppIcon.icns
 ├── Scripts/
 │   ├── build_app.sh                    # swift build + assemble .app

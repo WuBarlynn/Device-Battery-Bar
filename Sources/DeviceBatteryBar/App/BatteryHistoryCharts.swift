@@ -1,6 +1,7 @@
 import SwiftUI
 import Charts
 import BatteryHistory
+import DeviceBatteryCore
 
 struct HistoryChartData {
     let size: BatteryHistoryBucketSize

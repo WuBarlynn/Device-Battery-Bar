@@ -102,8 +102,15 @@ public final class BatteryHistoryStore: @unchecked Sendable {
         try execLocked("BEGIN IMMEDIATE")
         do {
             let previous = try latestLocked(deviceKind: proposal.deviceKind)
-            guard BatterySampleFilter.shouldRecord(proposal, previous: previous, now: now),
+            let recordedAt = proposal.sampledAt ?? now
+            guard BatterySampleFilter.shouldRecord(proposal, previous: previous, now: recordedAt),
                   let percent = proposal.percent else {
+                try execLocked("ROLLBACK")
+                return nil
+            }
+            if let previous,
+               previous.percent == percent,
+               abs(previous.recordedAt.timeIntervalSince(recordedAt)) < 0.001 {
                 try execLocked("ROLLBACK")
                 return nil
             }
@@ -116,7 +123,7 @@ public final class BatteryHistoryStore: @unchecked Sendable {
             try bindTextLocked(stmt, 2, proposal.deviceName)
             sqlite3_bind_int(stmt, 3, Int32(percent))
             sqlite3_bind_int(stmt, 4, proposal.isCharging ? 1 : 0)
-            sqlite3_bind_double(stmt, 5, now.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 5, recordedAt.timeIntervalSince1970)
             try stepDoneLocked(stmt)
             let id = sqlite3_last_insert_rowid(try handle())
             try execLocked("COMMIT")
@@ -126,7 +133,7 @@ public final class BatteryHistoryStore: @unchecked Sendable {
                 deviceName: proposal.deviceName,
                 percent: percent,
                 isCharging: proposal.isCharging,
-                recordedAt: now
+                recordedAt: recordedAt
             )
         } catch {
             sqlite3_exec(db, "ROLLBACK", nil, nil, nil)

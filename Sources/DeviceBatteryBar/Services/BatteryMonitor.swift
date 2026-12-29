@@ -1,6 +1,13 @@
 import Foundation
 import Combine
 import BatteryHistory
+import DeviceBatteryCore
+
+protocol KeyboardReading: Sendable {
+    func read() async -> KeyboardReadResult
+}
+
+extension NuPhyBatteryService: KeyboardReading {}
 
 /// Owns the refresh loop and merges both device sources into one snapshot.
 @MainActor
@@ -9,51 +16,79 @@ final class BatteryMonitor: ObservableObject {
 
     @Published private(set) var snapshot: BatterySnapshot
     @Published private(set) var lastUpdated: Date?
+    @Published private(set) var isRefreshing = false
     /// Bumped after a new history row is stored so the chart window can refresh.
     @Published private(set) var historyRevision: Int = 0
+    @Published private(set) var historyError: String?
+    @Published private(set) var historyRecovered = false
 
-    private let nuphy = NuPhyBatteryService()
+    private let nuphy: any KeyboardReading
+    private var logitech: LogitechBatteryService
     private let notifier: NotificationService
     private let historyStore: BatteryHistoryStore?
+    private let historyQueue = DispatchQueue(label: "dev.a5580.devicebatterybar.history")
+    private let clock: any Clock
     private var refreshTask: Task<Void, Never>?
+    private var confirmationTask: Task<Void, Never>?
+    private var refreshGeneration = 0
+    private var inFlightRefresh: Task<Void, Never>?
 
     private static let normalInterval: TimeInterval = 60
     private static let powerSavingInterval: TimeInterval = 10 * 60
+    private static let confirmationDelay: TimeInterval = 15
 
-    /// How long a last-good Bluetooth percentage may stand in for a failed read.
-    /// A keyboard's level moves slowly, and a single flaky read (a BLE gauge that
-    /// answers 0 right after a fresh connection) must not turn the ring into "?".
-    private static let carryForwardWindow: TimeInterval = 30 * 60
-    private var lastGoodPercent: [DeviceKind: (percent: Int, at: Date)] = [:]
+    private var lastGoodKeyboard: LastGoodKeyboardReading?
+    private var lastGoodMouse: LastGoodMouseReading?
+    private var lastKeyboardSampleID: String?
+    private var lastMouseSampleID: String?
+    private var confirmedMouseIdentity: String?
 
-    /// Polling interval: 60s normally, 10 min in power-saving mode.
     private var pollingInterval: TimeInterval {
         UserDefaults.standard.bool(forKey: "lowFrequencyPolling")
             ? Self.powerSavingInterval : Self.normalInterval
     }
 
-    init() {
+    init(
+        nuphy: any KeyboardReading = NuPhyBatteryService(),
+        logitech: LogitechBatteryService = LogitechBatteryService(),
+        historyStore: BatteryHistoryStore? = nil,
+        notifier: NotificationService? = nil,
+        clock: any Clock = SystemClock(),
+        openHistory: Bool = true
+    ) {
+        self.nuphy = nuphy
+        self.logitech = logitech
+        self.clock = clock
         self.snapshot = BatterySnapshot(
             mouse: .absent(kind: .mouse, name: "罗技鼠标"),
             keyboard: .absent(kind: .keyboard, name: "NuPhy Node75 LP")
         )
-        self.notifier = NotificationService()
+        self.notifier = notifier ?? NotificationService()
         self.notifier.requestAuthorization()
-        do {
-            self.historyStore = try BatteryHistoryStore(databaseURL: BatteryHistoryStore.defaultDatabaseURL())
-        } catch {
+
+        if let historyStore {
+            self.historyStore = historyStore
+        } else if openHistory {
+            do {
+                self.historyStore = try BatteryHistoryStore(databaseURL: BatteryHistoryStore.defaultDatabaseURL())
+            } catch {
+                self.historyStore = nil
+                self.historyError = "无法打开电量历史：\(error)"
+            }
+        } else {
             self.historyStore = nil
-            let line = "BatteryHistoryStore open failed: \(error)\n"
-            FileHandle.standardError.write(Data(line.utf8))
         }
+        restoreBaselines()
     }
 
     func start() {
         guard refreshTask == nil else { return }
+        refreshGeneration += 1
+        let generation = refreshGeneration
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
-                // Re-read the interval each cycle so the setting takes effect.
+                guard self?.refreshGeneration == generation else { return }
                 let interval = self?.pollingInterval ?? 60
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             }
@@ -61,65 +96,130 @@ final class BatteryMonitor: ObservableObject {
     }
 
     func stop() {
+        refreshGeneration += 1
         refreshTask?.cancel()
         refreshTask = nil
+        confirmationTask?.cancel()
+        confirmationTask = nil
+        inFlightRefresh = nil
+        isRefreshing = false
     }
 
-    func historySamples(kind: DeviceKind, from: Date, to: Date) -> [BatteryHistorySample] {
-        (try? historyStore?.samples(deviceKind: kind.rawValue, from: from, to: to)) ?? []
+    func historySamples(kind: DeviceKind, from: Date, to: Date) async -> [BatteryHistorySample] {
+        (try? await withHistoryStore { store in
+            try store.samples(deviceKind: kind.rawValue, from: from, to: to)
+        }) ?? []
     }
 
-    private func requireHistoryStore() throws -> BatteryHistoryStore {
-        guard let historyStore else {
-            throw BatteryHistoryError.openFailed(BatteryHistoryStore.defaultDatabaseURL().path)
+    func historyOverview() async throws -> HistoryOverview {
+        try await withHistoryStore { store in
+            let mouse = try store.earliest(deviceKind: DeviceKind.mouse.rawValue)?.recordedAt
+            let keyboard = try store.earliest(deviceKind: DeviceKind.keyboard.rawValue)?.recordedAt
+            return HistoryOverview(
+                earliest: [mouse, keyboard].compactMap { $0 }.min(),
+                count: try store.totalCount()
+            )
         }
-        return historyStore
     }
 
-    func historyOverview() throws -> HistoryOverview {
-        let store = try requireHistoryStore()
-        let mouse = try store.earliest(deviceKind: DeviceKind.mouse.rawValue)?.recordedAt
-        let keyboard = try store.earliest(deviceKind: DeviceKind.keyboard.rawValue)?.recordedAt
-        return HistoryOverview(
-            earliest: [mouse, keyboard].compactMap { $0 }.min(),
-            count: try store.totalCount()
-        )
+    func historyReport(kind: DeviceKind, period: BatteryHistoryPeriod, size: BatteryHistoryBucketSize) async throws -> BatteryHistoryReport {
+        try await withHistoryStore { store in
+            let rows = try store.samples(deviceKind: kind.rawValue, period: period)
+            let baseline = try store.previous(deviceKind: kind.rawValue, before: period.start)
+            return BatteryHistoryAnalysis.report(
+                samples: rows,
+                baseline: baseline,
+                period: period,
+                size: size,
+                alreadySorted: true
+            )
+        }
     }
 
-    func historyReport(kind: DeviceKind, period: BatteryHistoryPeriod, size: BatteryHistoryBucketSize) throws -> BatteryHistoryReport {
-        let store = try requireHistoryStore()
-        let rows = try store.samples(deviceKind: kind.rawValue, period: period)
-        let baseline = try store.previous(deviceKind: kind.rawValue, before: period.start)
-        return BatteryHistoryAnalysis.report(samples: rows, baseline: baseline, period: period, size: size)
+    func latestHistory(kind: DeviceKind) async throws -> BatteryHistorySample? {
+        try await withHistoryStore { store in
+            try store.latest(deviceKind: kind.rawValue)
+        }
     }
 
-    func latestHistory(kind: DeviceKind) throws -> BatteryHistorySample? {
-        try requireHistoryStore().latest(deviceKind: kind.rawValue)
-    }
-
-    func backupHistory(to url: URL) throws {
-        try requireHistoryStore().backup(to: url)
+    func backupHistory(to url: URL) async throws {
+        try await withHistoryStore { store in
+            try store.backup(to: url)
+        }
     }
 
     func refresh() async {
+        if let inFlightRefresh {
+            await inFlightRefresh.value
+            return
+        }
+        let generation = refreshGeneration
+        let task = Task<Void, Never> { [weak self] in
+            await self?.performRefresh(generation: generation)
+        }
+        inFlightRefresh = task
+        isRefreshing = true
+        await task.value
+        if inFlightRefresh == task {
+            inFlightRefresh = nil
+            isRefreshing = false
+        }
+    }
+
+    private func performRefresh(generation: Int) async {
         async let keyboard = nuphy.read()
+        var service = logitech
+        service.confirmedIdentity = confirmedMouseIdentity
         let mouseOutcome = await Task.detached(priority: .utility) {
-            LogitechBatteryService.read()
+            service.read()
         }.value
         let kb = await keyboard
+        guard generation == refreshGeneration else { return }
 
-        let old = snapshot
-        let newSnapshot = BatterySnapshot(mouse: mouseState(mouseOutcome), keyboard: holdingLastGood(kb))
+        let now = clock.now
+        let mouseResolved = MouseReadingPolicy.resolve(
+            outcome: mouseOutcome,
+            previous: lastGoodMouse,
+            lastCommittedSampleID: lastMouseSampleID,
+            now: now
+        )
+        let keyboardResolved = KeyboardReadingPolicy.resolve(
+            result: kb,
+            lastGood: lastGoodKeyboard,
+            lastCommittedSampleID: lastKeyboardSampleID,
+            now: now
+        )
+
+        lastGoodMouse = mouseResolved.lastGood
+        lastGoodKeyboard = keyboardResolved.lastGood
+        confirmedMouseIdentity = mouseResolved.confirmedIdentity
+        logitech.confirmedIdentity = confirmedMouseIdentity
+
+        let newSnapshot = BatterySnapshot(mouse: mouseResolved.state, keyboard: keyboardResolved.state)
         snapshot = newSnapshot
-        lastUpdated = Date()
-        // Record the fresh query results, never a carried-forward last-good value.
-        recordHistory(mouse: mouseOutcome, keyboard: kb)
-        notifier.evaluate(old: old, new: newSnapshot)
+        lastUpdated = now
+        recordHistory(
+            mouse: mouseResolved.state,
+            mouseShouldRecord: mouseResolved.shouldRecord,
+            keyboard: keyboardResolved.state,
+            keyboardShouldRecord: keyboardResolved.shouldRecord
+        )
+        notifier.evaluate(snapshot: newSnapshot, now: now, continuityLimit: pollingInterval * 2)
+        if notifier.needsConfirmationRead {
+            scheduleConfirmationRead()
+        }
         debugDump(newSnapshot)
     }
 
-/// Diagnostics only, off unless `DBB_DEBUG_STATE=1` is set in the
-    /// environment: prints one line per refresh to stderr.
+    private func scheduleConfirmationRead() {
+        confirmationTask?.cancel()
+        confirmationTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.confirmationDelay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+        }
+    }
+
     private func debugDump(_ s: BatterySnapshot) {
         guard ProcessInfo.processInfo.environment["DBB_DEBUG_STATE"] != nil else { return }
         func fmt(_ d: DeviceState) -> String {
@@ -136,117 +236,124 @@ final class BatteryMonitor: ObservableObject {
         return f
     }()
 
-    /// Maps one OpenLogi outcome to the mouse row/ring. A failed read is shown
-    /// as a cleared ring plus an explicit 「读取失败」 row — never as a stale
-    /// percentage, so the failure is visible instead of silently papered over.
-    private func mouseState(_ outcome: LogitechReadOutcome) -> DeviceState {
-        switch outcome {
-        case .device(let device):
-            return DeviceState(
-                kind: .mouse,
-                name: device.name,
-                percent: device.percent,
-                isCharging: device.isCharging,
-                isPresent: true,
-                connectionLabel: "OpenLogi / Logi Bolt",
-                statusText: device.status,
-                warning: nil
-            )
-
-        case .noDevices:
-            return .absent(kind: .mouse, name: "罗技鼠标")
-
-        case .failed(let reason):
-            // Present-but-unknown: gray track + "?" ring, and the popover says
-            // exactly why there is no number.
-            return DeviceState(
-                kind: .mouse,
-                name: "罗技鼠标",
-                percent: nil,
-                isCharging: false,
-                isPresent: true,
-                connectionLabel: "读取失败",
-                statusText: nil,
-                warning: reason
-            )
-        }
-    }
-
-    /// Remembers every valid reading, and substitutes the previous one when a
-    /// fresh read comes back empty (0 is never a valid keyboard reading). Only
-    /// applies to the Bluetooth path: 2.4G / wired legitimately report no level.
-    private func holdingLastGood(_ state: DeviceState) -> DeviceState {
-        let kind = state.kind
-
-        guard state.isPresent, state.connectionLabel == "蓝牙" else {
-            // Device gone, or a transport that has no battery reading at all.
-            if !state.isPresent { lastGoodPercent[kind] = nil }
-            return state
-        }
-
-        if let p = state.percent, (1...100).contains(p) {
-            lastGoodPercent[kind] = (p, Date())
-            return state
-        }
-
-        guard let last = lastGoodPercent[kind],
-              Date().timeIntervalSince(last.at) <= Self.carryForwardWindow else {
-            return state
-        }
-
-        var carried = state
-        carried.percent = last.percent
-        carried.statusText = "上次读数（本次读取失败）"
-        return carried
-    }
-
-    /// Persist fresh poll results. Failed / missing / spurious-0% readings are
-    /// skipped by `BatterySampleFilter`; a store error must not break polling.
-    private func recordHistory(mouse outcome: LogitechReadOutcome, keyboard raw: DeviceState) {
+    private func recordHistory(
+        mouse: DeviceState,
+        mouseShouldRecord: Bool,
+        keyboard: DeviceState,
+        keyboardShouldRecord: Bool
+    ) {
         guard let historyStore else { return }
         var wrote = false
+        var failed: String?
 
-        switch outcome {
-        case .device(let device):
+        if mouseShouldRecord {
             let proposal = BatterySampleProposal(
                 deviceKind: DeviceKind.mouse.rawValue,
-                deviceName: device.name,
-                percent: device.percent,
-                isCharging: device.isCharging,
-                isPresent: true,
-                isFreshReading: true
+                deviceName: mouse.name,
+                percent: mouse.percent,
+                isCharging: mouse.isCharging,
+                isPresent: mouse.isPresent,
+                isFreshReading: mouse.freshness == .fresh,
+                sampledAt: mouse.sampledAt,
+                sampleID: mouse.sampleID
             )
-            wrote = record(proposal, into: historyStore) || wrote
-        case .noDevices, .failed:
-            break
+            switch record(proposal, into: historyStore) {
+            case .wrote:
+                wrote = true
+                lastMouseSampleID = mouse.sampleID
+            case .skipped:
+                break
+            case .failed(let message):
+                failed = message
+            }
         }
 
-        let keyboardProposal = BatterySampleProposal(
-            deviceKind: raw.kind.rawValue,
-            deviceName: raw.name,
-            percent: raw.percent,
-            isCharging: raw.isCharging,
-            isPresent: raw.isPresent,
-            isFreshReading: true
-        )
-        wrote = record(keyboardProposal, into: historyStore) || wrote
+        if keyboardShouldRecord {
+            let proposal = BatterySampleProposal(
+                deviceKind: keyboard.kind.rawValue,
+                deviceName: keyboard.name,
+                percent: keyboard.percent,
+                isCharging: keyboard.isCharging,
+                isPresent: keyboard.isPresent,
+                isFreshReading: keyboard.freshness == .fresh,
+                sampledAt: keyboard.sampledAt,
+                sampleID: keyboard.sampleID
+            )
+            switch record(proposal, into: historyStore) {
+            case .wrote:
+                wrote = true
+                lastKeyboardSampleID = keyboard.sampleID
+            case .skipped:
+                break
+            case .failed(let message):
+                failed = message
+            }
+        }
+
+        if let failed {
+            historyError = failed
+            historyRecovered = false
+        } else if historyError != nil {
+            historyError = nil
+            historyRecovered = true
+        }
         if wrote {
             historyRevision += 1
         }
     }
 
-    private func record(_ proposal: BatterySampleProposal, into store: BatteryHistoryStore) -> Bool {
+    private enum RecordResult {
+        case wrote
+        case skipped
+        case failed(String)
+    }
+
+    private func record(_ proposal: BatterySampleProposal, into store: BatteryHistoryStore) -> RecordResult {
         do {
-            return try store.record(proposal) != nil
+            return try store.record(proposal, now: proposal.sampledAt ?? clock.now) != nil ? .wrote : .skipped
         } catch {
-            let line = "BatteryHistoryStore record failed: \(error)\n"
-            FileHandle.standardError.write(Data(line.utf8))
-            return false
+            return .failed("电量历史写入失败：\(error)")
+        }
+    }
+
+    private func restoreBaselines() {
+        guard let historyStore else { return }
+        if let mouse = try? historyStore.latest(deviceKind: DeviceKind.mouse.rawValue) {
+            lastGoodMouse = LastGoodMouseReading(
+                identity: "name:\(mouse.deviceName.lowercased())",
+                name: mouse.deviceName,
+                percent: mouse.percent,
+                sampledAt: mouse.recordedAt,
+                isCharging: mouse.isCharging
+            )
+        }
+        if let keyboard = try? historyStore.latest(deviceKind: DeviceKind.keyboard.rawValue) {
+            lastGoodKeyboard = LastGoodKeyboardReading(
+                identity: nil,
+                name: keyboard.deviceName,
+                percent: keyboard.percent,
+                sampledAt: keyboard.recordedAt
+            )
+        }
+    }
+
+    private func withHistoryStore<T>(_ work: @escaping (BatteryHistoryStore) throws -> T) async throws -> T {
+        guard let historyStore else {
+            throw BatteryHistoryError.openFailed(BatteryHistoryStore.defaultDatabaseURL().path)
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            historyQueue.async {
+                do {
+                    continuation.resume(returning: try work(historyStore))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
         }
     }
 }
 
-struct HistoryOverview {
+struct HistoryOverview: Sendable {
     var earliest: Date?
     var count: Int
 }

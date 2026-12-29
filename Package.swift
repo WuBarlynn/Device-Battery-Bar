@@ -14,15 +14,29 @@ let package = Package(
                 .linkedLibrary("sqlite3")
             ]
         ),
+        .target(
+            name: "DeviceBatteryCore",
+            dependencies: ["BatteryHistory"],
+            path: "Sources/DeviceBatteryCore",
+            linkerSettings: [
+                .linkedFramework("IOKit"),
+                .linkedFramework("Security")
+            ]
+        ),
         .executableTarget(
             name: "DeviceBatteryBar",
-            dependencies: ["BatteryHistory"],
+            dependencies: ["BatteryHistory", "DeviceBatteryCore"],
             path: "Sources/DeviceBatteryBar"
         ),
         .testTarget(
             name: "BatteryHistoryTests",
             dependencies: ["BatteryHistory"],
             path: "Tests/BatteryHistoryTests"
+        ),
+        .testTarget(
+            name: "DeviceBatteryCoreTests",
+            dependencies: ["DeviceBatteryCore", "BatteryHistory"],
+            path: "Tests/DeviceBatteryCoreTests"
         )
     ]
 )

@@ -9,6 +9,10 @@ public struct BatterySampleProposal: Equatable, Sendable {
     public var isPresent: Bool
     /// `false` when the value is a carried-forward last-good reading, not a fresh query.
     public var isFreshReading: Bool
+    /// Original sample time. When nil, the store uses the write time.
+    public var sampledAt: Date?
+    /// Stable identifier for one physical sample. Reused caches keep the same id.
+    public var sampleID: String?
 
     public init(
         deviceKind: String,
@@ -16,7 +20,9 @@ public struct BatterySampleProposal: Equatable, Sendable {
         percent: Int?,
         isCharging: Bool,
         isPresent: Bool,
-        isFreshReading: Bool
+        isFreshReading: Bool,
+        sampledAt: Date? = nil,
+        sampleID: String? = nil
     ) {
         self.deviceKind = deviceKind
         self.deviceName = deviceName
@@ -24,6 +30,8 @@ public struct BatterySampleProposal: Equatable, Sendable {
         self.isCharging = isCharging
         self.isPresent = isPresent
         self.isFreshReading = isFreshReading
+        self.sampledAt = sampledAt
+        self.sampleID = sampleID
     }
 }
 
